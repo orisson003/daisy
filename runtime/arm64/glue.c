@@ -13,7 +13,9 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #include <mach/mach.h>
+#ifndef DAISY_EXTERNAL_GUEST_WINDOW
 #include <mach/mach_vm.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -38,6 +40,8 @@ fixres pe2_fix_target(uint32_t orig, uint64_t from);
 #define STUB_NATIVE_END 0x40000u        /* PE2_STUBS + 16 * 16384 natives, then 16 * 4096 missing stubs */
 #define STUB_END 0x50000u
 
+/* Embedded hosts may supply the guest window before calling pe2_init. */
+#ifndef DAISY_EXTERNAL_GUEST_WINDOW
 static void die(const char *m) { fprintf(stderr, "pe2: %s\n", m); fflush(stderr); _exit(70); }
 
 /* Before main: nothing else may land in the window, and the loader and heap expect it to be there. */
@@ -78,6 +82,8 @@ __attribute__((constructor(101))) static void window_init(void) {
         if (mach_vm_allocate(task, &a, base + WINDOW - rest, VM_FLAGS_FIXED) == KERN_SUCCESS) mprotect((void *)(uintptr_t)a, base + WINDOW - rest, PROT_NONE);
     }
 }
+
+#endif
 
 uint32_t pe2_a32_bad(const void *p) {
     static int said;

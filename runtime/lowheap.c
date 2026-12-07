@@ -2,7 +2,9 @@
    size-class allocator on top for HeapAlloc/malloc-style requests. */
 #include "pe2.h"
 #include <mach/mach.h>
+#ifndef __aarch64__
 #include <mach/mach_vm.h>
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +15,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { uint32_t start, len; } range;
 static range *g_free; static uint32_t g_nfree, g_capfree;
 
+#ifndef __aarch64__
 static void dump_low_map(void) {
     mach_vm_address_t addr = 0; mach_vm_size_t size;
     vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt; mach_port_t obj;
@@ -24,12 +27,13 @@ static void dump_low_map(void) {
         addr += size;
     }
 }
+#endif
 /* Release reservations that hold no pages (SM_EMPTY: e.g. the gaps a system library leaves between its segments
    when the 4 GB page zero is gone) inside [lo, hi). Real mappings are never touched. */
 void pe2_claim(uint32_t lo, uint32_t hi) {
 #ifdef __aarch64__
     (void)lo; (void)hi; return;          /* arm64: the window is ours alone, mapped before main */
-#endif
+#else
     mach_vm_address_t addr = lo; mach_vm_size_t size;
     while (addr < hi) {
         vm_region_extended_info_data_t info; mach_msg_type_number_t cnt = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t obj;
@@ -40,6 +44,7 @@ void pe2_claim(uint32_t lo, uint32_t hi) {
         if (info.share_mode == SM_EMPTY && info.pages_resident == 0) mach_vm_deallocate(mach_task_self(), s0, e0 - s0);
         addr = r + size;
     }
+#endif
 }
 
 static void reserve_region(void) {
@@ -48,7 +53,7 @@ static void reserve_region(void) {
     g_capfree = 1 << 16; g_free = malloc(sizeof(range) * g_capfree);
     g_free[0] = (range){PE2_HEAP_LO, PE2_HEAP_HI - PE2_HEAP_LO}; g_nfree = 1;
     return;
-#endif
+#else
     if (getenv("PE2_VMMAP")) dump_low_map();
     pe2_claim(PE2_HEAP_LO, PE2_HEAP_HI);
     g_capfree = 1 << 16; g_free = malloc(sizeof(range) * g_capfree); g_nfree = 0;
@@ -71,6 +76,7 @@ static void reserve_region(void) {
     }
     if (total < (256u << 20)) { fprintf(stderr, "pe2: only %llu MB of low memory is free\n", total >> 20); exit(70); }
     if (getenv("PE2_VMMAP")) fprintf(stderr, "pe2: low heap %llu MB in %u ranges\n", total >> 20, g_nfree);
+#endif
 }
 
 /* sizes come from game code: anything that would wrap the 32-bit rounding below is refused */

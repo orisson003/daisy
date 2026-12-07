@@ -7,6 +7,10 @@ Applications folder.
 
 Download the latest version from [Releases](https://github.com/nullmoth/daisy/releases/latest).
 
+## Experimental iPadOS target
+
+The [DaisyProbe project](tests/ipados/README.md) tests ahead-of-time translated 32-bit Windows code on iPadOS. It exercises the guest address space, PE loading, and Win32 import dispatch with a small bundled test program.
+
 ## Installing
 
 1. Download `DAISY.zip` and unzip it.
