@@ -1,8 +1,8 @@
 # Daisy for iPadOS
 
-An experimental port of [NullMoth's Daisy](https://github.com/nullmoth/daisy) for running older 32-bit Windows programs on an iPad. Daisy translates x86 code to Arm64 ahead of time on a Mac. Xcode builds and signs the iPad app, which runs the translated code locally.
+An experimental port based on the amazing work of [NullMoth's Daisy](https://github.com/nullmoth/daisy) for running older 32-bit Windows programs on an iPad, which is the first target of the iOS platform. Daisy translates x86 code to Arm64 ahead of time on a Mac. Xcode builds and signs the iPad app, which runs the translated code locally without the need of JIT on iOS platforms. 
 
-The project grew out of getting **富甲天下四 (M3K4)** running on a 2018 iPad Pro with touch controls, sound, and cutscenes.
+The project grew out of getting old 32 bit Windows games running on iPadOS 26 with touch controls, sound, and cutscenes.
 
 ## Try the loader demo
 
