@@ -1,19 +1,29 @@
 /* gdi32, dinput8, dsound, winmm, ole32/oleaut32, crypt32, psapi, avifil32 and advapi32 token calls for the client. */
 #include "pe2.h"
 #include "input.h"
+#include <TargetConditionals.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <unistd.h>
+#if !TARGET_OS_IOS
 #include <CoreGraphics/CoreGraphics.h>
+#endif
 
-#ifndef PE2_GUI32   /* a program with a window interface gets the full gdi32 of the window layer (gui32_font.m) */
+#if !defined(PE2_GUI32) && !defined(PE2_IOS_GDI)   /* a program with a window interface gets the full gdi32 of the window layer (gui32_font.m or ios/gdi_uikit.m) */
 /* ---------------- gdi32 (fonts/DIBs are rasterized by D3DX through these; minimal for now) ---------------- */
 static uint32_t g_gdi = 0x00060000;
 NATIVE(gdi32, GetDeviceCaps, 2) {
+#if TARGET_OS_IOS
+    uint32_t dw = 1024, dh = 768; pe2_display_size(&dw, &dh);
+    switch (a[1]) { case 8: return dw; case 10: return dh; case 12: return 32; case 14: return 1;
+                    case 88: case 90: return 96; case 116: return 60; case 24: return 0xffffffff; default: return 0; }
+#else
     CGRect b = CGDisplayBounds(CGMainDisplayID());
     switch (a[1]) { case 8: return b.size.width; case 10: return b.size.height; case 12: return 32; case 14: return 1;
                     case 88: case 90: return 96; case 116: return 60; case 24: return 0xffffffff; default: return 0; }
+#endif
 }
 NATIVE(gdi32, CreateCompatibleDC, 1) { return ++g_gdi; }
 /* stock pens, brushes and fonts: games ask for BLACK_BRUSH for a window class; a fixed handle per kind is enough */

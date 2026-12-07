@@ -6,6 +6,7 @@
  * draw or clear for the bound targets and closes when targets change, an upload needs a blit, or the frame ends.
  */
 #include "d3d9_priv.h"
+#include <TargetConditionals.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -329,7 +330,9 @@ COM(IDirect3D9, CreateDevice, 7) {
         d->layer = [pe2_window_layer(d->hwnd) retain];
         if (!d->layer) { fprintf(stderr, "d3d: no window layer\n"); return D3DERR_INVALIDCALL; }
         d->layer.device = d->dev; d->layer.pixelFormat = MTLPixelFormatBGRA8Unorm; d->layer.framebufferOnly = NO;
+#if !TARGET_OS_IOS
         d->layer.displaySyncEnabled = pp[13] != 0x80000000u && !getenv("PE2_NO_VSYNC");
+#endif
         [CATransaction flush];   /* the layer's device and format reach the compositor; without it every frame was dropped (presentedTime 0) */
         d->inflight = dispatch_semaphore_create(2);
         d->libs = [NSMutableDictionary new]; d->pipes = [NSMutableDictionary new]; d->dss = [NSMutableDictionary new];
@@ -416,7 +419,7 @@ static void dump_frame(device *d, uint64_t n) {
     CGImageRef img = CGBitmapContextCreateImage(ctx);
     char path[1024]; snprintf(path, sizeof path, "%s/frame_%06llu.png", getenv("PE2_SHOT_DIR"), n);
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(0, (const UInt8 *)path, strlen(path), false);
-    CGImageDestinationRef dst = CGImageDestinationCreateWithURL(url, kUTTypePNG, 1, 0);
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, 0);
     CGImageDestinationAddImage(dst, img, 0); CGImageDestinationFinalize(dst);
     CFRelease(dst); CFRelease(url); CGImageRelease(img); CGContextRelease(ctx); CGColorSpaceRelease(cs); [b release];
     fprintf(stderr, "d3d: wrote %s\n", path);

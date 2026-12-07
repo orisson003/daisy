@@ -101,8 +101,13 @@ void    *lo_realloc(void *p, uint32_t size, int zero);
 uint32_t lo_size(void *p);
 uint32_t pages_alloc(uint32_t size);             /* page-aligned, zeroed; 0 on failure */
 void     pages_free(uint32_t addr, uint32_t size);
+void     pe2_zero_guest_pages(uint32_t addr, uint32_t size);
 void     pe2_claim(uint32_t lo, uint32_t hi);
 char    *lo_strdup(const char *s);
+#ifdef __aarch64__
+int      pe2_arm64_init_window(char *err, size_t errcap);
+#endif
+void     pe2_display_size(uint32_t *w, uint32_t *h);
 
 /* loader */
 void     pe2_init(int argc, char **argv);

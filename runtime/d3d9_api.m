@@ -2,6 +2,7 @@
    the Mac's Metal device. Device creation lives in d3d9_device.m. */
 #import <Metal/Metal.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <TargetConditionals.h>
 #include "pe2.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,8 +46,14 @@ COM(IDirect3D9, EnumAdapterModes, 5) {
     uint32_t *m = P(a[4]); m[0] = MODES[a[3]][0]; m[1] = MODES[a[3]][1]; m[2] = 60; m[3] = a[2]; return D3D_OK;
 }
 COM(IDirect3D9, GetAdapterDisplayMode, 3) {
-    CGRect b = CGDisplayBounds(CGMainDisplayID()); uint32_t *m = P(a[2]);
+    uint32_t *m = P(a[2]);
+#if TARGET_OS_IOS
+    uint32_t dw = 1024, dh = 768; pe2_display_size(&dw, &dh);
+    m[0] = dw; m[1] = dh; m[2] = 60; m[3] = 22; return D3D_OK;
+#else
+    CGRect b = CGDisplayBounds(CGMainDisplayID());
     m[0] = b.size.width; m[1] = b.size.height; m[2] = 60; m[3] = 22; return D3D_OK;
+#endif
 }
 COM(IDirect3D9, CheckDeviceType, 6) { return D3D_OK; }
 static int fmt_ok(uint32_t f) {

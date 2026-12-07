@@ -1,9 +1,14 @@
 /* kernel32: memory, threads, synchronization, process, environment, modules, exceptions, time, locale. */
 #include "pe2.h"
+#include <TargetConditionals.h>
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#if TARGET_OS_IOS
+#include <mach/vm_map.h>
+#else
 #include <mach/mach_vm.h>
+#endif
 #include <mach-o/dyld.h>
 #include <crt_externs.h>
 #include <mach-o/getsect.h>
@@ -86,7 +91,7 @@ NATIVE(kernel32, VirtualFree, 3) {
     }
     pthread_mutex_unlock(&g_vl);
     uint32_t s = a[0] & ~0xfffu, n = (a[1] + (a[0] & 0xfff) + 0xfff) & ~0xfffu;   /* MEM_DECOMMIT: zero it */
-    mmap(P(s), n, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0);
+    pe2_zero_guest_pages(s, n);
     return 1;
 }
 /* A program that hooks another module patches its machine code: make 4 bytes writable, write a jump, restore the
@@ -127,12 +132,20 @@ NATIVE(kernel32, VirtualProtect, 4) {
             for (i = 0; i < 16 && g_cp[i].saved; i++) ;
             if (i < 16 && (g_cp[i].saved = malloc(len))) {
                 memcpy(g_cp[i].saved, (void *)(uintptr_t)addr, len); g_cp[i].addr = addr; g_cp[i].len = len;
+#if TARGET_OS_IOS
+                kern_return_t kr = vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
+#else
                 kern_return_t kr = mach_vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
+#endif
                 static int once; if (!once++) fprintf(stderr, "pe2: the program patches code at %#x, which is DAISY's own; the patch is undone when it restores the protection (kr %d)\n", addr, kr);
             }
         } else if (!wr && i < 16) {
             memcpy((void *)(uintptr_t)addr, g_cp[i].saved, len); free(g_cp[i].saved); g_cp[i].saved = 0;
+#if TARGET_OS_IOS
+            vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+#else
             mach_vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+#endif
         }
         pthread_mutex_unlock(&g_cpl);
         if (a[3]) *(uint32_t *)P(a[3]) = wr ? 0x20 : 0x40;   /* old: EXECUTE_READ before, EXECUTE_READWRITE while patched */
@@ -458,8 +471,9 @@ static void exit_said(const char *how, uint32_t code, uint32_t ret) {
     char where[160]; pe2_describe_code(ret, where, sizeof where);
     fprintf(stderr, "pe2: %s(%u) called from %s\n", how, code, where);
 }
-NATIVE(kernel32, ExitProcess, 1) { fflush(0); exit_said("ExitProcess", a[0], a[-1]); fflush(0); _exit(a[0]); }
-NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) { exit_said("TerminateProcess", a[1], a[-1]); fflush(0); _exit(a[1]); } return 0; }
+__attribute__((weak)) void pe2_host_exit(uint32_t code, uint32_t caller);
+NATIVE(kernel32, ExitProcess, 1) { fflush(0); exit_said("ExitProcess", a[0], a[-1]); fflush(0); if (pe2_host_exit) pe2_host_exit(a[0], a[-1]); _exit(a[0]); }
+NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) { exit_said("TerminateProcess", a[1], a[-1]); fflush(0); if (pe2_host_exit) pe2_host_exit(a[1], a[-1]); _exit(a[1]); } return 0; }
 NATIVE(kernel32, CreateProcessA, 10) { set_last_error(2); return 0; }
 NATIVE(kernel32, CreateProcessW, 10) { set_last_error(2); return 0; }
 NATIVE(kernel32, OpenProcess, 3) { if (a[2] == (uint32_t)getpid()) return 0xffffffffu; set_last_error(5); return 0; }   /* this process: steam_api.dll checks "Steam" is alive this way */

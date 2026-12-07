@@ -9,9 +9,18 @@
    One implementation object stands behind each version of an interface (IDirectDraw, 2, 4, 7; IDirectDrawSurface,
    2, 3, 4, 7): QueryInterface hands back the same object through that version's method table. Direct3D's interfaces
    (IDirect3D through 7) are not here, so QueryInterface for them fails and a game that can draw without them does. */
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+typedef UIView PE2View;
+#else
 #import <Cocoa/Cocoa.h>
+typedef NSView PE2View;
+#endif
 #import <QuartzCore/QuartzCore.h>
+#if !TARGET_OS_IOS
 #import <IOSurface/IOSurface.h>
+#endif
 #include "pe2.h"
 #include "w32heap.h"
 #include <pthread.h>
@@ -24,12 +33,15 @@
 pe2_fn pe2_native_fn(const char *dll, const char *name);
 uint32_t com_vtable(const char *iface, const char *const *methods, uint32_t n);
 void *com_new(uint32_t vtbl, uint32_t size);
-#ifdef PE2_GUI32
+#if TARGET_OS_IOS
+PE2View *pe2_hwnd_view(uint32_t h);
+static PE2View *hwnd_view(uint32_t h) { return pe2_hwnd_view(h); }
+#elif defined(PE2_GUI32)
 NSView *w64_view(void *h);
-static NSView *hwnd_view(uint32_t h) { return w64_view((void *)(uintptr_t)h); }
+static PE2View *hwnd_view(uint32_t h) { return w64_view((void *)(uintptr_t)h); }
 #else
 NSView *pe2_hwnd_view(uint32_t h);
-static NSView *hwnd_view(uint32_t h) { return pe2_hwnd_view(h); }
+static PE2View *hwnd_view(uint32_t h) { return pe2_hwnd_view(h); }
 #endif
 
 #define DD_OK 0
@@ -101,7 +113,11 @@ typedef struct dddev {
     ddobj o; uint32_t hwnd, coop; int mw, mh, mbpp, mode_set;
     ddsurf *primary;
     /* showing frames */
-    CALayer *ly; NSView *view; IOSurfaceRef ring[3]; int rw, rh, rcur; uint64_t last_show; int dirty;
+#if TARGET_OS_IOS
+    CALayer *ly; PE2View *view; uint8_t *framebuf; int rw, rh; uint64_t last_show; int dirty;
+#else
+    CALayer *ly; PE2View *view; IOSurfaceRef ring[3]; int rw, rh, rcur; uint64_t last_show; int dirty;
+#endif
     dispatch_source_t timer; pthread_mutex_t mu;
 } dddev;
 
@@ -170,15 +186,20 @@ static void client_origin(uint32_t hwnd, int *x, int *y) {
     int32_t *pt = lo_alloc(8, 1); uint32_t a[2] = {hwnd, A32(pt)}; c2s(a); *x = pt[0]; *y = pt[1]; lo_free(pt);
 }
 static void attach_layer(dddev *d) {
-    NSView *v = hwnd_view(d->hwnd);
+    PE2View *v = hwnd_view(d->hwnd);
     if (!v || v == d->view) return;
     d->view = v; CALayer *ly = [CALayer layer]; [ly retain];
     CALayer *old = d->ly; d->ly = ly;
     void (^at)(void) = ^{
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         if (old) { [old removeFromSuperlayer]; [old release]; }
+#if TARGET_OS_IOS
+        ly.frame = v.layer.bounds;
+        ly.contentsGravity = kCAGravityResizeAspect; ly.opaque = YES; ly.backgroundColor = UIColor.blackColor.CGColor;
+#else
         v.wantsLayer = YES; ly.frame = v.layer.bounds; ly.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
         ly.contentsGravity = kCAGravityResizeAspect; ly.opaque = YES; ly.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+#endif
         ly.magnificationFilter = kCAFilterNearest;   /* old games' pixels stay sharp when scaled up */
         [v.layer addSublayer:ly]; [CATransaction commit];
     };
@@ -191,12 +212,49 @@ static void show(dddev *d) {
     int x0 = 0, y0 = 0, w = s->w, h = s->h;
     uint32_t hw = s->clip && s->clip->hwnd ? s->clip->hwnd : d->hwnd;
     if (!(d->coop & 0x11) && hw) {          /* windowed: the client area's part of the desktop-sized primary */
-        NSView *v = hwnd_view(hw); __block NSSize sz = NSMakeSize(640, 480);
+        PE2View *v = hwnd_view(hw); __block CGSize sz = CGSizeMake(640, 480);
         if (v) { if (pthread_main_np()) sz = v.bounds.size; else dispatch_sync(dispatch_get_main_queue(), ^{ sz = v.bounds.size; }); }
         client_origin(hw, &x0, &y0); w = (int)sz.width; h = (int)sz.height;
         if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x0 + w > s->w) w = s->w - x0; if (y0 + h > s->h) h = s->h - y0;
     }
     if (w <= 0 || h <= 0 || !d->ly) { pthread_mutex_unlock(&d->mu); return; }
+#if TARGET_OS_IOS
+    size_t dp = (size_t)w * 4;
+    if (w != d->rw || h != d->rh || !d->framebuf) {
+        free(d->framebuf);
+        d->framebuf = malloc(dp * (size_t)h);
+        d->rw = w; d->rh = h;
+    }
+    if (!d->framebuf) { pthread_mutex_unlock(&d->mu); return; }
+    for (int y = 0; y < h; y++) {
+        uint32_t *row = (uint32_t *)(d->framebuf + (size_t)y * dp);
+        if (s->bpp == 32 && s->rmask == 0xFF0000) { const uint32_t *sr = (const uint32_t *)(s->px + (y0 + y) * s->pitch) + x0; for (int x = 0; x < w; x++) row[x] = sr[x] | 0xFF000000u; }
+        else for (int x = 0; x < w; x++) row[x] = to_bgra(s, get_px(s, x0 + x, y0 + y));
+    }
+    CFDataRef data = CFDataCreate(kCFAllocatorDefault, d->framebuf, (CFIndex)(dp * (size_t)h));
+    CGImageRef img = NULL;
+    if (data) {
+        CGDataProviderRef prov = CGDataProviderCreateWithCFData(data);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        if (prov && cs) {
+            img = CGImageCreate((size_t)w, (size_t)h, 8, 32, dp, cs,
+                                kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst,
+                                prov, NULL, false, kCGRenderingIntentDefault);
+        }
+        if (cs) CGColorSpaceRelease(cs);
+        if (prov) CGDataProviderRelease(prov);
+        CFRelease(data);
+    }
+    if (img) {
+        CALayer *ly = d->ly;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            ly.contents = (__bridge id)img;
+            [CATransaction commit];
+            CGImageRelease(img);
+        });
+    }
+#else
     if (w != d->rw || h != d->rh) {
         for (int i = 0; i < 3; i++) { if (d->ring[i]) CFRelease(d->ring[i]);
             NSDictionary *p = @{ (id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA') };
@@ -213,6 +271,7 @@ static void show(dddev *d) {
     IOSurfaceUnlock(o, 0, 0);
     CFRetain(o); CALayer *ly = d->ly;
     dispatch_async(dispatch_get_main_queue(), ^{ [CATransaction begin]; [CATransaction setDisableActions:YES]; ly.contents = (id)o; [CATransaction commit]; CFRelease(o); });
+#endif
     d->last_show = mach_absolute_time(); d->dirty = 0;
     pthread_mutex_unlock(&d->mu);
 }
@@ -233,7 +292,12 @@ static void touched(ddsurf *s) {
 static uint32_t dd_new(int slot) {
     tables();
     dddev *d = calloc(1, sizeof *d); d->o.ref = 1; pthread_mutex_init(&d->mu, 0);
+#if TARGET_OS_IOS
+    uint32_t dw = 1024, dh = 768; pe2_display_size(&dw, &dh);
+    d->mw = (int)dw; d->mh = (int)dh; d->mbpp = 32;
+#else
     NSRect f = NSScreen.mainScreen.frame; d->mw = (int)f.size.width; d->mh = (int)f.size.height; d->mbpp = 32;
+#endif
     TR("DirectDraw created (interface %d)\n", slot);
     return dd_ifc(d, slot);
 }

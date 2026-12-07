@@ -120,6 +120,11 @@ static void clear_pages(uint8_t *p, size_t size) {
     memset(p, 0, size);
 }
 
+void pe2_zero_guest_pages(uint32_t addr, uint32_t size) {
+    if (!size || size > MAX_ALLOC || addr < PE2_HEAP_LO || addr + size > PE2_HEAP_HI || addr + size < addr) return;
+    clear_pages(P(addr), size);
+}
+
 void pages_free(uint32_t addr, uint32_t size) {
     if (!size || size > MAX_ALLOC || addr < PE2_HEAP_LO || addr + size > PE2_HEAP_HI || addr + size < addr) return;
     size = (size + 0xfff) & ~0xfffu;

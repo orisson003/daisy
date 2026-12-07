@@ -1,14 +1,41 @@
-# Daisy for iPadOS
+# Daisy for iPadOS / iOS
 
-An experimental port based on the amazing work of [NullMoth's Daisy](https://github.com/nullmoth/daisy) for running older 32-bit Windows programs on an iPad, which is the first target of the iOS platform. Daisy translates x86 code to Arm64 ahead of time on a Mac. Xcode builds and signs the iPad app, which runs the translated code locally without the need of JIT on iOS platforms. 
+An experimental community fork based on the amazing work of [NullMoth's Daisy](https://github.com/nullmoth/daisy) for running classic 32-bit Windows games and programs natively on iPadOS (the primary target of the iOS platform).
 
-The project grew out of getting old 32 bit Windows games running on iPadOS 26 with touch controls, sound, and cutscenes.
+Daisy translates x86 machine code to native Arm64 ahead of time on a Mac, then Xcode builds and signs a regular iPad app that runs locally **with no JIT, no emulator, and no tethered debugger required**.
 
-## Try the loader demo
+The project grew out of getting classic 32-bit Windows games running on iPadOS 26 with touch controls, sound, local saves, and cutscenes—and now factors those lessons into a reusable `ios/` platform layer and automated builder (`tools/build_ios.py`).
 
-[Build and run DaisyProbe](tests/ipados/README.md#build-and-run) in Xcode. The bundled 3 KB Windows test program exercises guest memory mapping, PE loading, and Win32 import calls. A clean checkout builds for iPadOS. The loader and allocator tests have also passed on Apple silicon macOS.
+## Highlights & Specialties
 
-The next milestone is a small interactive demo that exercises drawing, touch input, audio, and local saves.
+- **No-JIT AOT Arm64 runtime on iPadOS:** Maps Daisy's 4 GB guest window and shared runtime-image alias using public `vm_allocate` / `vm_remap` APIs (`runtime/arm64/glue.c`), with 16 KiB Apple Silicon page-safe freeing (`runtime/lowheap.c`, `runtime/k32_core.c`).
+- **Keychain-backed Steam verification for offline play (Specialty):** Because iOS has no desktop Steam client, this fork introduces a Mac-verified, Keychain-persisted Steam workflow (`ios/steam_ios.m`, `tools/steam_ios_helper.py`):
+  - **Build-time Mac provisioning (`--provision-steam`):** Verifies ownership of your legally owned Steam copy once against your Mac's live Steam client (`BIsSubscribedApp` + `GetAppOwner == GetSteamID`), embeds the verified profile at build time, and stores it in the device-only iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) on first launch so the iPad app runs completely offline afterward.
+  - **Live TLS-pinned Wi-Fi verification (`--prepare-wifi` / `--wifi`):** Alternatively pairs the iPad over LAN HTTPS (pinned self-signed cert + Bearer token) to verify live sign-in with your Mac's Steam client once, then caches the verified offline profile into Keychain.
+- **Full iOS/iPadOS platform backend (`ios/`):**
+  - `CAMetalLayer`-backed UIKit host (`ios/user32_uikit.m`, `ios/AppHost.m`) supporting touch, trackpad/mouse hover, two-finger right-click, hardware keyboards, and DirectInput (`runtime/input.h`).
+  - GDI `CreateDIBSection` / `BitBlt` / `StretchBlt` (`ios/gdi_uikit.m`), plus iOS support for upstream DirectDraw (`runtime/ddraw.m`), Metal Direct3D 9 (`runtime/d3d9_*.m`), Core Audio DirectSound / XAudio2 / WinMM RIFF (`runtime/winmm_mmio.c`), and `AVPlayer` MCI cutscenes (`ios/movies_uikit.m`).
+  - Cached case-insensitive `win2host()` lookup (`runtime/support.c`) for iOS's case-sensitive APFS, plus atomic first-launch seeding of read-only bundle assets into writable `Application Support`.
+- **One-command Xcode project generator (`tools/build_ios.py`):** Lifts 32-bit `.exe`/`.dll` modules via `lift_a64.py`, cross-compiles `lib<Game>Guest.a` against the iOS SDK, optionally provisions Steam, and emits a self-contained `.xcodeproj` in pure Python.
+
+## Quick Start
+
+### 1. Convert a 32-bit Windows game for iPadOS
+
+```sh
+python3 tools/build_ios.py /path/to/game build/MyGame MyGame.exe --auto \
+  --name MyGame \
+  --bundle-id local.daisy.MyGame \
+  --provision-steam
+```
+
+Open `build/MyGame/MyGame.xcodeproj` in Xcode, select your Development Team and connected iPad, and press **⌘R**. See [docs/IOS.md](docs/IOS.md) for full options (Wi-Fi pairing, cutscenes, device families, and headless `xcodebuild` checks).
+
+### 2. Try the zero-setup loader demo (`DaisyProbe`)
+
+If you want to verify the AOT memory layout and PE loader on an iPad without supplying your own game files, [build and run DaisyProbe](tests/ipados/README.md#build-and-run) in Xcode. The bundled 3 KB self-authored Windows test program exercises guest memory mapping, PE loading, and Win32 import calls directly on iPadOS.
+
+> **Status:** `DaisyProbe`, `lowheap_pages.c`, and the original single-game iPadOS architecture have been verified on physical iPad hardware; the generalized `ios/` backend and `tools/build_ios.py` pipeline are verified end-to-end with `xcodebuild -sdk iphoneos` and are actively being expanded across more classic 32-bit games. This is an independent non-commercial fork and is not affiliated with NullMoth Systems.
 
 <details>
 <summary>Upstream Daisy documentation for macOS</summary>
