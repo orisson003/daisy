@@ -1,4 +1,17 @@
-# DAISY
+# Daisy for iPadOS
+
+An experimental port of [NullMoth's Daisy](https://github.com/nullmoth/daisy) for running older 32-bit Windows programs on an iPad. Daisy translates x86 code to Arm64 ahead of time on a Mac. Xcode builds and signs the iPad app, which runs the translated code locally.
+
+The project grew out of getting **富甲天下四 (M3K4)** running on a 2018 iPad Pro with touch controls, sound, and cutscenes.
+
+## Try the loader demo
+
+[Build and run DaisyProbe](tests/ipados/README.md#build-and-run) in Xcode. The bundled 3 KB Windows test program exercises guest memory mapping, PE loading, and Win32 import calls. A clean checkout builds for iPadOS. The loader and allocator tests have also passed on Apple silicon macOS.
+
+The next milestone is a small interactive demo that exercises drawing, touch input, audio, and local saves.
+
+<details>
+<summary>Upstream Daisy documentation for macOS</summary>
 
 DAISY turns Windows programs and old 32-bit Mac apps into real 64-bit Mac apps. It doesn't run them in a virtual machine or
 an emulator. It rewrites the program's code once, ahead of time, and links it with its own Mac versions of the Windows
@@ -6,10 +19,6 @@ pieces the program expects (windows, Direct3D, sound, files, threads). What come
 Applications folder.
 
 Download the latest version from [Releases](https://github.com/nullmoth/daisy/releases/latest).
-
-## Experimental iPadOS target
-
-The [DaisyProbe project](tests/ipados/README.md) tests ahead-of-time translated 32-bit Windows code on iPadOS. It exercises the guest address space, PE loading, and Win32 import dispatch with a small bundled test program.
 
 ## Installing
 
@@ -144,6 +153,8 @@ the runtime gets recompiled and the program relinked. `tools/daisy64.py` does th
 - `m32/` is the runtime for old 32-bit Mac apps (SDL, Cocoa, Carbon), plus the Audio Unit and VST 2 plug-in shims
 - `app/` is the DAISY app and `convert.sh`, the script it runs for each conversion
 - `tools/` holds the build tools and the generators for the API tables; `tests/` holds small test programs
+
+</details>
 
 ## License
 
