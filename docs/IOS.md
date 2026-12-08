@@ -1,6 +1,6 @@
 # DAISY for iOS / iPadOS
 
-This fork extends [DAISY](https://github.com/nullmoth/daisy) with an isolated iOS / iPadOS backend (`ios/`) and build tool (`tools/build_ios.py`) for converting legally owned **32-bit Windows games** into native `arm64` iPadOS / iOS Xcode projects—**with no JIT required**.
+This fork extends [DAISY](https://github.com/nullmoth/daisy) with an isolated iOS / iPadOS backend (`ios/`) and build tool (`tools/build_ios.py`) for converting legally owned **32-bit Windows games** into native `arm64` iPadOS / iOS Xcode projects—**with no JIT required**—alongside an early **64-bit Windows (`PE32+` / `w64`)** Milestone 1 probe (`tests/ipados64/`).
 
 ## How It Works
 
@@ -34,6 +34,25 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 For a Steam game that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac.
 
 Then open `build/MyGame/MyGame.xcodeproj` in Xcode, pick your Development Team and connected iPad, and click **Run**.
+
+## 64-bit Windows (`PE32+` / `w64`) — Experimental
+
+Upstream DAISY already lifts 64-bit Windows (`PE32+`) executables to native `arm64` C via `pe2mac/lift_a64.py` and `w64/a64glue.c`. This fork adds iOS support to `w64/a64glue.c` (`vm_allocate(VM_FLAGS_FIXED)` image mapping, 8 MiB per-thread stack, stderr error logging) and `w64/w64.h` (`UIScreen` dimensions), validated by **`tests/ipados64/DaisyProbe64.xcodeproj`**.
+
+Unlike 32-bit apps, `DaisyProbe64` supports **both physical iPad (`iphoneos`) and iPad Simulator (`iphonesimulator`)**:
+
+```bash
+# Headless build checks (no signing required):
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  xcodebuild -project tests/ipados64/DaisyProbe64.xcodeproj -scheme DaisyProbe64 \
+  -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build
+
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  xcodebuild -project tests/ipados64/DaisyProbe64.xcodeproj -scheme DaisyProbe64 \
+  -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
+```
+
+See [tests/ipados64/README.md](../tests/ipados64/README.md) for details on the fixed VA survey (`5 GiB`–`1024 GiB`), lifted `PE32+` + `a64thunks` execution, and on-demand Signal/SEH PC-redirect probe. (Note: iPad Simulator runs on the macOS kernel and reflects macOS VA limits; physical iPad testing is needed to confirm real iPadOS VA ceilings before wiring 64-bit UIKit/Metal and `tools/build_ios.py` support.)
 
 ## Scope & License
 

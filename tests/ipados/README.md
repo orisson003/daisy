@@ -24,4 +24,4 @@ python3 pe2mac/lift_a64.py tests/ipados/data/loader-test.exe \
 
 ## Scope
 
-This target covers memory mapping, loading, and native import calls. UIKit windowing and touch, rendering, audio, and save handling are future portability tests. M3K4 is a separate compatibility case that uses the owner's installed game files.
+This target covers 32-bit memory mapping, loading, and native import calls. UIKit windowing and touch, rendering, audio, and save handling are future portability tests. M3K4 is a separate compatibility case that uses the owner's installed game files. For 64-bit Windows (`PE32+` / `w64`) validation on physical iPad and iPad Simulator, see [`tests/ipados64/README.md`](../ipados64/README.md).

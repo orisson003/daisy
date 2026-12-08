@@ -1,10 +1,10 @@
 # Daisy for iPadOS / iOS
 
-An experimental community fork based on the amazing work of [NullMoth's Daisy](https://github.com/nullmoth/daisy) for running classic 32-bit Windows games and programs natively on iPadOS (the primary target of the iOS platform).
+An experimental community fork based on the amazing work of [NullMoth's Daisy](https://github.com/nullmoth/daisy) for running classic **32-bit Windows** games and programs—and now beginning **experimental 64-bit Windows (`PE32+` / `w64`)** support—natively on iPadOS (the primary target of the iOS platform).
 
-Daisy runs supported 32-bit Windows programs on iOS and iPadOS **without Wine or a CPU emulator**. It translates x86 machine code to native Arm64 ahead of time on a Mac and supplies the Windows APIs the translated program uses. Xcode packages it as an app that runs locally on the device without JIT or a tethered debugger.
+Daisy runs supported Windows programs on iOS and iPadOS **without Wine or a CPU emulator**. It translates x86/x86-64 machine code to native Arm64 ahead of time on a Mac and supplies the Windows APIs the translated program uses. Xcode packages it as an app that runs locally on the device without JIT or a tethered debugger.
 
-The project grew out of getting classic 32-bit Windows games running on iPadOS 26 with touch controls, sound, local saves, and cutscenes—and now factors those lessons into a reusable `ios/` platform layer and automated builder (`tools/build_ios.py`).
+The project grew out of getting classic 32-bit Windows games running on iPadOS 26 with touch controls, sound, local saves, and cutscenes—and now factors those lessons into a reusable `ios/` platform layer, an automated builder (`tools/build_ios.py`), and an early 64-bit (`w64`) iPadOS/Simulator probe (`tests/ipados64/`).
 
 ## Highlights & Specialties
 
@@ -17,6 +17,7 @@ The project grew out of getting classic 32-bit Windows games running on iPadOS 2
   - GDI `CreateDIBSection` / `BitBlt` / `StretchBlt` (`ios/gdi_uikit.m`), plus iOS support for upstream DirectDraw (`runtime/ddraw.m`), Metal Direct3D 9 (`runtime/d3d9_*.m`), Core Audio DirectSound / XAudio2 / WinMM RIFF (`runtime/winmm_mmio.c`), and `AVPlayer` MCI cutscenes (`ios/movies_uikit.m`).
   - Cached case-insensitive `win2host()` lookup (`runtime/support.c`) for iOS's case-sensitive APFS, plus atomic first-launch seeding of read-only bundle assets into writable `Application Support`.
 - **One-command Xcode project generator (`tools/build_ios.py`):** Lifts 32-bit `.exe`/`.dll` modules via `lift_a64.py`, cross-compiles `lib<Game>Guest.a` against the iOS SDK, optionally provisions Steam, and emits a self-contained `.xcodeproj` in pure Python.
+- **Experimental 64-bit Windows (`PE32+` / `w64`) support:** Builds on upstream Daisy's 64-bit Arm64 lifter (`pe2mac/lift_a64.py`) and `w64/` runtime (`w64/a64glue.c` updated with `vm_allocate(VM_FLAGS_FIXED)` image mapping and iOS stack/display support), starting with the dual physical-iPad and iPad Simulator probe [`DaisyProbe64`](tests/ipados64/README.md).
 
 ## Quick Start
 
@@ -47,11 +48,14 @@ xcodebuild -project build/MyGame/MyGame.xcodeproj -scheme MyGame \
 
 Use **⌘R** in Xcode to install and run the app. For future builds, pass `--team-id YOUR_TEAM_ID` to the generator to save the team in the project. See [docs/IOS.md](docs/IOS.md) for full options (Wi-Fi pairing, cutscenes, device families, and headless `xcodebuild` checks).
 
-### 2. Try the zero-setup loader demo (`DaisyProbe`)
+### 2. Try the zero-setup loader demos (`DaisyProbe` & `DaisyProbe64`)
 
-If you want to verify the AOT memory layout and PE loader on an iPad without supplying your own game files, [build and run DaisyProbe](tests/ipados/README.md#build-and-run) in Xcode. The bundled 3 KB self-authored Windows test program exercises guest memory mapping, PE loading, and Win32 import calls directly on iPadOS.
+If you want to verify the AOT memory layout and PE loader without supplying your own game files, two self-authored test apps are checked in:
 
-> **Status:** `DaisyProbe`, `lowheap_pages.c`, and the original single-game iPadOS architecture have been verified on physical iPad hardware; the generalized `ios/` backend and `tools/build_ios.py` pipeline are verified end-to-end with `xcodebuild -sdk iphoneos` and are actively being expanded across more classic 32-bit games. This is an independent non-commercial fork and is not affiliated with NullMoth Systems.
+- **32-bit (`DaisyProbe`):** [Build and run `DaisyProbe`](tests/ipados/README.md#build-and-run) on a paired iPad to test the 4 GB guest window, 32-bit PE loader, and Win32 import calls using a bundled 3 KB fixture.
+- **64-bit (`DaisyProbe64` — iPad & iPad Simulator):** [Build and run `DaisyProbe64`](tests/ipados64/README.md#build--run) in Xcode on either **iPad Simulator** (no signing required) or a physical **iPad** (for true iPadOS virtual-address measurements). It surveys fixed 64-bit VA bases (`5 GiB`–`1024 GiB`), runs a lifted 2 KB `PE32+` executable with `a64thunks` and `a64_cb()`, and includes an on-demand Signal/SEH PC-redirect probe.
+
+> **Status:** `DaisyProbe`, `lowheap_pages.c`, and the original single-game 32-bit iPadOS architecture have been verified on physical iPad hardware; the generalized `ios/` backend and `tools/build_ios.py` pipeline are verified end-to-end with `xcodebuild -sdk iphoneos`. For 64-bit (`w64`), Milestone 1 (`DaisyProbe64`) builds cleanly for both `iphoneos` and `iphonesimulator` and is verified on Apple Silicon; physical iPad VA survey results will guide wiring 64-bit UIKit/Metal and `tools/build_ios.py` support next. This is an independent non-commercial fork and is not affiliated with NullMoth Systems.
 
 <details>
 <summary>Upstream Daisy documentation for macOS</summary>
