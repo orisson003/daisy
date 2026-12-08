@@ -32,7 +32,7 @@ For a Steam game that requires Steam at launch, add `--provision-steam` to verif
 
 The example generates an iPad app. Add `--device-family universal` to include iPhone support.
 
-A physical iPhone or iPad requires a signed and provisioned app. Sign in with your Apple Account in **Xcode → Settings**, open `build/MyGame/MyGame.xcodeproj`, and select your team under **Signing & Capabilities** with automatic signing enabled. Select your device and press **⌘R** to build, sign, install, and run.
+A physical iPhone or iPad requires **Developer Mode** enabled (**Settings → Privacy & Security → Developer Mode**) and a signed, provisioned app. Sign in with your Apple Account in **Xcode → Settings**, open `build/MyGame/MyGame.xcodeproj`, and select your team under **Signing & Capabilities** with automatic signing enabled. Select your device and press **⌘R** to build, sign, install, and run. *(Free Apple Accounts work for development signing but require re-signing every 7 days; a paid Apple Developer account signs for 1 year.)*
 
 #### Optional command-line signing
 

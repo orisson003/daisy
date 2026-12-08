@@ -407,6 +407,83 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
     pbx_path = os.path.join(proj_dir, "project.pbxproj")
     with open(pbx_path, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
+
+    schemes_dir = os.path.join(proj_dir, "xcshareddata", "xcschemes")
+    os.makedirs(schemes_dir, exist_ok=True)
+    x_name = app_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    ref = (
+        f'            <BuildableReference\n'
+        f'               BuildableIdentifier = "primary"\n'
+        f'               BlueprintIdentifier = "{target_id}"\n'
+        f'               BuildableName = "{x_name}.app"\n'
+        f'               BlueprintName = "{x_name}"\n'
+        f'               ReferencedContainer = "container:{x_name}.xcodeproj">\n'
+        f'            </BuildableReference>'
+    )
+    scheme_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Scheme
+   LastUpgradeVersion = "1600"
+   version = "1.3">
+   <BuildAction
+      parallelizeBuildables = "YES"
+      buildImplicitDependencies = "YES">
+      <BuildActionEntries>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+{ref}
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      shouldUseLaunchSchemeArgsEnv = "YES">
+      <MacroExpansion>
+{ref}
+      </MacroExpansion>
+   </TestAction>
+   <LaunchAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      launchStyle = "0"
+      useCustomWorkingDirectory = "NO"
+      ignoresPersistentStateOnLaunch = "NO"
+      debugDocumentVersioning = "YES"
+      debugServiceExtension = "internal"
+      allowLocationSimulation = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+{ref}
+      </BuildableProductRunnable>
+   </LaunchAction>
+   <ProfileAction
+      buildConfiguration = "Release"
+      shouldUseLaunchSchemeArgsEnv = "YES"
+      savedToolIdentifier = ""
+      useCustomWorkingDirectory = "NO"
+      debugDocumentVersioning = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+{ref}
+      </BuildableProductRunnable>
+   </ProfileAction>
+   <AnalyzeAction
+      buildConfiguration = "Debug">
+   </AnalyzeAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>
+"""
+    with open(os.path.join(schemes_dir, f"{app_name}.xcscheme"), "w", encoding="utf-8") as f:
+        f.write(scheme_xml)
     return proj_dir
 
 
