@@ -2,7 +2,7 @@
 
 An experimental community fork based on the amazing work of [NullMoth's Daisy](https://github.com/nullmoth/daisy) for running classic 32-bit Windows games and programs natively on iPadOS (the primary target of the iOS platform).
 
-Daisy translates x86 machine code to native Arm64 ahead of time on a Mac, then Xcode builds and signs a regular iPad app that runs locally **with no JIT, no emulator, and no tethered debugger required**.
+Daisy runs supported 32-bit Windows programs on iOS and iPadOS **without Wine or a CPU emulator**. It translates x86 machine code to native Arm64 ahead of time on a Mac and supplies the Windows APIs the translated program uses. Xcode packages it as an app that runs locally on the device without JIT or a tethered debugger.
 
 The project grew out of getting classic 32-bit Windows games running on iPadOS 26 with touch controls, sound, local saves, and cutscenes—and now factors those lessons into a reusable `ios/` platform layer and automated builder (`tools/build_ios.py`).
 
@@ -30,7 +30,22 @@ python3 tools/build_ios.py /path/to/game build/MyGame MyGame.exe --auto \
 
 For a Steam game that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac.
 
-Open `build/MyGame/MyGame.xcodeproj` in Xcode, select your Development Team and connected iPad, and press **⌘R**. See [docs/IOS.md](docs/IOS.md) for full options (Wi-Fi pairing, cutscenes, device families, and headless `xcodebuild` checks).
+The example generates an iPad app. Add `--device-family universal` to include iPhone support.
+
+A physical iPhone or iPad requires a signed and provisioned app. Sign in with your Apple Account in **Xcode → Settings**, open `build/MyGame/MyGame.xcodeproj`, and select your team under **Signing & Capabilities** with automatic signing enabled. Select your device and press **⌘R** to build, sign, install, and run.
+
+#### Optional command-line signing
+
+With your Apple Account configured in Xcode and your device paired, use `xcodebuild` to build and sign from Terminal. If Terminal is using the standalone Command Line Tools, select your Xcode installation under **Xcode → Settings → Locations → Command Line Tools**. Run `xcodebuild -project build/MyGame/MyGame.xcodeproj -scheme MyGame -showdestinations` to find the device ID. Replace `YOUR_TEAM_ID` with your Xcode development team ID and `YOUR_DEVICE_ID` with the matching destination ID.
+
+```sh
+xcodebuild -project build/MyGame/MyGame.xcodeproj -scheme MyGame \
+  -destination 'id=YOUR_DEVICE_ID' \
+  DEVELOPMENT_TEAM=YOUR_TEAM_ID \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+```
+
+Use **⌘R** in Xcode to install and run the app. For future builds, pass `--team-id YOUR_TEAM_ID` to the generator to save the team in the project. See [docs/IOS.md](docs/IOS.md) for full options (Wi-Fi pairing, cutscenes, device families, and headless `xcodebuild` checks).
 
 ### 2. Try the zero-setup loader demo (`DaisyProbe`)
 
