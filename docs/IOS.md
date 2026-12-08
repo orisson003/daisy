@@ -37,5 +37,5 @@ Then open `build/MyGame/MyGame.xcodeproj` in Xcode, pick your Development Team a
 
 ## Scope & License
 
-- **Targets:** 32-bit Windows games (`x86` → `arm64` via `lift_a64.py`). 64-bit Windows (`w64/`) currently requires x86-64 code execution on macOS and is not supported on iOS.
+- **Targets:** 32-bit Windows games (`x86` → `arm64` via `lift_a64.py` + `ios/` backend). 64-bit Windows (`PE32+` / `w64/`) also lifts to native `arm64` via `pe2mac/lift_a64.py` + `w64/a64glue.c`; initial iPadOS/Simulator validation is in `tests/ipados64/DaisyProbe64.xcodeproj`.
 - **License:** Inherited from upstream DAISY (**PolyForm Noncommercial 1.0.0**). Personal/non-commercial use only; never redistribute game assets or bypass copy protection/DRM.

@@ -13,6 +13,7 @@
    - Exceptions: seh.c's dispatcher and unwinder (plain C over the Windows CONTEXT) are used as they are; the parts
      seh.s does in x86 assembly are done here on the register file. */
 #include "w64.h"
+#include <TargetConditionals.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -24,7 +25,11 @@
 #include <sys/ucontext.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
+#if TARGET_OS_IOS
+#include <mach/vm_map.h>
+#endif
 #include <spawn.h>
 extern char **environ;
 /* A program that stops on something DAISY cannot run says so on screen, not only in its log: the converted app is
@@ -33,12 +38,16 @@ extern char **environ;
    formats into a stack buffer and calls posix_spawn, nothing that takes a lock the faulting code may hold. */
 static void a64_alert(const char *what) {
     if (getenv("W64_NOALERT")) return;
+#if TARGET_OS_IOS
+    fprintf(stderr, "w64: alert: %s\n", what ? what : "");
+#else
     char m[600]; size_t k = 0;
     for (const char *q = what; *q && k < 400; q++) m[k++] = (*q == '"' || *q == '\\' || *q == '\n') ? '\'' : *q;
     m[k] = 0;
     char sc[900]; snprintf(sc, sizeof sc, "display alert \"This program stopped\" message \"%s\\n\\nDAISY cannot run this part of the program yet. "
         "Please send NullMoth the program's name and this message.\" as critical", m);
     char *argv[] = {"/usr/bin/osascript", "-e", sc, 0}; pid_t pid; posix_spawn(&pid, argv[0], 0, 0, argv, environ);
+#endif
 }
 const w64_mod *w64_mod_at(uint64_t a), *w64_mod_at_safe(uint64_t a);   /* w64/loader.c; the safe one checks every pointer first */
 
@@ -47,16 +56,38 @@ extern const a64_reg app_a64[] __attribute__((weak));   /* tools/daisy64.py writ
 __thread char *a64_va;
 
 /* ---------------------------------------------------------------- images */
-__attribute__((constructor(101))) static void map_images(void) {
-    if (!app_a64) return;
+int w64_map_images(char *err, size_t errcap) {
+    if (!app_a64) return 0;
     for (const a64_reg *r = app_a64; r->m; r++) {
-        /* a hint, never MAP_FIXED: a fixed mapping would silently replace whatever is there already */
         uint64_t n = (r->m->size + 0x3fff) & ~0x3fffull;
+#if TARGET_OS_IOS
+        /* VM_FLAGS_FIXED without VM_FLAGS_OVERWRITE fails cleanly if anything already occupies the range. */
+        vm_address_t dst = (vm_address_t)r->m->base;
+        kern_return_t kr = vm_allocate(mach_task_self(), &dst, (vm_size_t)n, VM_FLAGS_FIXED);
+        if (kr != KERN_SUCCESS || dst != (vm_address_t)r->m->base) {
+            if (err && errcap) snprintf(err, errcap, "%s: address %#llx unavailable (%s)", r->m->name, (unsigned long long)r->m->base, mach_error_string(kr));
+            return -1;
+        }
+        memcpy((void *)dst, r->img, r->m->size);
+#else
+        /* a hint, never MAP_FIXED: a fixed mapping would silently replace whatever is there already */
         void *p = mmap((void *)r->m->base, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (p != (void *)r->m->base) { fprintf(stderr, "w64: %s: its address %#llx is taken\n", r->m->name, r->m->base); _exit(1); }
+        if (p != (void *)r->m->base) {
+            if (p != MAP_FAILED) munmap(p, n);
+            if (err && errcap) snprintf(err, errcap, "%s: address %#llx unavailable (got %p)", r->m->name, (unsigned long long)r->m->base, p);
+            return -1;
+        }
         memcpy(p, r->img, r->m->size);
+#endif
     }
+    return 0;
 }
+#ifndef DAISY_EXTERNAL_W64_IMAGES
+__attribute__((constructor(101))) static void map_images(void) {
+    char err[256] = {0};
+    if (w64_map_images(err, sizeof err) != 0) { fprintf(stderr, "w64: %s\n", err); _exit(1); }
+}
+#endif
 static const a64_reg *reg_at(uint64_t a) {
     if (!app_a64) return 0;
     for (const a64_reg *r = app_a64; r->m; r++) if (a - r->m->base < r->m->size) return r;
@@ -111,8 +142,13 @@ cpu_t *a64_cpu(void) {
     if (t_cpu) return t_cpu;
     w64_thread_attach();
     cpu_t *c; if (posix_memalign((void **)&c, 64, sizeof *c)) abort(); memset(c, 0, sizeof *c);
-    /* the program's own stack: Windows' default reserve is 1 MB; 64 MB is reserved (pages are made on first use) */
-    uint64_t n = 64ull << 20; uint8_t *s = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    /* the program's own stack: Windows' default reserve is 1 MB; 8 MB on iOS, 64 MB on macOS */
+#if TARGET_OS_IOS
+    uint64_t n = 8ull << 20;
+#else
+    uint64_t n = 64ull << 20;
+#endif
+    uint8_t *s = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (s == MAP_FAILED) { fprintf(stderr, "w64: no memory for a thread stack\n"); _exit(1); }
     uint8_t *teb = w64_teb();
     *(uint64_t *)(teb + 0x08) = (uint64_t)(s + n); *(uint64_t *)(teb + 0x10) = (uint64_t)s;   /* stack base and limit */

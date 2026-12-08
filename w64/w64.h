@@ -3,11 +3,17 @@
 #include <stdint.h>
 #include <stddef.h>
 #ifdef __OBJC__
+#include <TargetConditionals.h>
 #include <CoreGraphics/CoreGraphics.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+static inline CGSize w64_screen(void) { return UIScreen.mainScreen.bounds.size; }
+#else
 /* the primary screen's size in points. [NSScreen mainScreen] is main-thread only and is nil while the app is still
    launching, which gave Windows programs a 0 x 0 screen on their own thread (ScummVM failed 1 start in 3).
    CoreGraphics answers from any thread. */
 static inline CGSize w64_screen(void) { return CGDisplayBounds(CGMainDisplayID()).size; }
+#endif
 #endif
 #ifdef DAISY_W32
 #include "w32.h"

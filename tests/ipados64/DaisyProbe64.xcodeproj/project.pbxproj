@@ -1,0 +1,246 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+/* Begin PBXBuildFile section */
+		485E3F01634EAC063A831188 /* App.m */ = {isa = PBXBuildFile; fileRef = 3865D4A9D6764F35AFB82D06 /* App.m */; };
+		C3C89C8F4D6BC26A2ED82D43 /* Probe64.m */ = {isa = PBXBuildFile; fileRef = 2B7E046E4A4C3D6BA895C917 /* Probe64.m */; };
+		AED32283A2E42C53F9864A99 /* p64a_000.c */ = {isa = PBXBuildFile; fileRef = D7E3C78AE567BEED42F62815 /* p64a_000.c */; settings = {COMPILER_FLAGS = "-O2 -w -fno-strict-aliasing"; }; };
+		EA9C8EF5DE8158A7A0B1E55B /* p64a_map.c */ = {isa = PBXBuildFile; fileRef = DD91E10FF5417D4374E32BAA /* p64a_map.c */; settings = {COMPILER_FLAGS = -w; }; };
+		2B48C63B052ACC93C40F0608 /* probe64_img.c */ = {isa = PBXBuildFile; fileRef = A3CD6E9C77156C69B1F87F98 /* probe64_img.c */; settings = {COMPILER_FLAGS = -w; }; };
+		C1DDBC1BA2415582BA66CE3C /* ProbeNatives_thk.c */ = {isa = PBXBuildFile; fileRef = 8C3FDD71D9EBBDDAD7A9FB40 /* ProbeNatives_thk.c */; settings = {COMPILER_FLAGS = -w; }; };
+		AF041A7B82C0BF28BFB9751A /* a64glue.c */ = {isa = PBXBuildFile; fileRef = C4A6BCA47CFDF7AE79743225 /* a64glue.c */; settings = {COMPILER_FLAGS = "-O2 -w"; }; };
+		F4B2529EE3D3F92610EC9B5A /* loader.c */ = {isa = PBXBuildFile; fileRef = 117A6DBBFEF4BB444776C645 /* loader.c */; settings = {COMPILER_FLAGS = -w; }; };
+		82EC86DF25496B12E0613F71 /* seh.c */ = {isa = PBXBuildFile; fileRef = C66BD26F89A0C42B6D5DDA6E /* seh.c */; settings = {COMPILER_FLAGS = -w; }; };
+		F4F970918D0AB92AE6C87CE1 /* UIKit.framework */ = {isa = PBXBuildFile; fileRef = B68C36A62CDF5EF3D0371973 /* UIKit.framework */; };
+		9B1EE8E6817AFEF8CC5B8D3C /* Foundation.framework */ = {isa = PBXBuildFile; fileRef = DA62D17C712083B85F5D1388 /* Foundation.framework */; };
+/* End PBXBuildFile section */
+/* Begin PBXFileReference section */
+		79CB37BFEF471AD571C088C9 /* DaisyProbe64.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DaisyProbe64.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3865D4A9D6764F35AFB82D06 /* App.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = App.m; path = App.m; sourceTree = "<group>"; };
+		2B7E046E4A4C3D6BA895C917 /* Probe64.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = Probe64.m; path = Probe64.m; sourceTree = "<group>"; };
+		D7E3C78AE567BEED42F62815 /* p64a_000.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = p64a_000.c; path = guest/p64a_000.c; sourceTree = "<group>"; };
+		DD91E10FF5417D4374E32BAA /* p64a_map.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = p64a_map.c; path = guest/p64a_map.c; sourceTree = "<group>"; };
+		A3CD6E9C77156C69B1F87F98 /* probe64_img.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = probe64_img.c; path = guest/probe64_img.c; sourceTree = "<group>"; };
+		8C3FDD71D9EBBDDAD7A9FB40 /* ProbeNatives_thk.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ProbeNatives_thk.c; path = guest/ProbeNatives_thk.c; sourceTree = "<group>"; };
+		C4A6BCA47CFDF7AE79743225 /* a64glue.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = a64glue.c; path = ../../w64/a64glue.c; sourceTree = "<group>"; };
+		117A6DBBFEF4BB444776C645 /* loader.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = loader.c; path = ../../w64/loader.c; sourceTree = "<group>"; };
+		C66BD26F89A0C42B6D5DDA6E /* seh.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = seh.c; path = ../../w64/seh.c; sourceTree = "<group>"; };
+		0489682B2B6E7D6B5E6F879B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Info.plist; sourceTree = "<group>"; };
+		B68C36A62CDF5EF3D0371973 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		DA62D17C712083B85F5D1388 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+/* Begin PBXFrameworksBuildPhase section */
+		FD846058319CFCC6921F33FE = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F4F970918D0AB92AE6C87CE1,
+				9B1EE8E6817AFEF8CC5B8D3C,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+/* Begin PBXGroup section */
+		BA533A00131CC236248AFF86 /* Main */ = {
+			isa = PBXGroup;
+			children = (
+				533D54942C2E340C00004F99,
+				73B8C054A27421F52CFB1D38,
+				A2F1ED973520BCBBCB102A0A,
+				22AB52C7637869175AB1047F,
+			);
+			name = Main;
+			sourceTree = "<group>";
+		};
+		533D54942C2E340C00004F99 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				3865D4A9D6764F35AFB82D06,
+				2B7E046E4A4C3D6BA895C917,
+				D7E3C78AE567BEED42F62815,
+				DD91E10FF5417D4374E32BAA,
+				A3CD6E9C77156C69B1F87F98,
+				8C3FDD71D9EBBDDAD7A9FB40,
+				C4A6BCA47CFDF7AE79743225,
+				117A6DBBFEF4BB444776C645,
+				C66BD26F89A0C42B6D5DDA6E,
+			);
+			name = Sources;
+			sourceTree = "<group>";
+		};
+		73B8C054A27421F52CFB1D38 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				0489682B2B6E7D6B5E6F879B,
+			);
+			name = Resources;
+			sourceTree = "<group>";
+		};
+		A2F1ED973520BCBBCB102A0A /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B68C36A62CDF5EF3D0371973,
+				DA62D17C712083B85F5D1388,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		22AB52C7637869175AB1047F /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				79CB37BFEF471AD571C088C9,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+/* Begin PBXNativeTarget section */
+		21C9B687FE311D560380D44D /* DaisyProbe64 */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A26402982C556E0D564F15C2;
+			buildPhases = (
+				B3F98EF80114179928010C32,
+				FD846058319CFCC6921F33FE,
+				A98D4B452E43BAA2AD3D5CF9,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = DaisyProbe64;
+			productName = DaisyProbe64;
+			productReference = 79CB37BFEF471AD571C088C9;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+/* Begin PBXProject section */
+		EDDB20423645E2E46E431FFE = {
+			isa = PBXProject;
+			buildConfigurationList = 83E2E19A3D71D23959A50B79;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = BA533A00131CC236248AFF86;
+			productRefGroup = 22AB52C7637869175AB1047F;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				21C9B687FE311D560380D44D,
+			);
+		};
+/* End PBXProject section */
+/* Begin PBXResourcesBuildPhase section */
+		A98D4B452E43BAA2AD3D5CF9 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+/* Begin PBXSourcesBuildPhase section */
+		B3F98EF80114179928010C32 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				485E3F01634EAC063A831188,
+				C3C89C8F4D6BC26A2ED82D43,
+				AED32283A2E42C53F9864A99,
+				EA9C8EF5DE8158A7A0B1E55B,
+				2B48C63B052ACC93C40F0608,
+				C1DDBC1BA2415582BA66CE3C,
+				AF041A7B82C0BF28BFB9751A,
+				F4B2529EE3D3F92610EC9B5A,
+				82EC86DF25496B12E0613F71,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+/* Begin XCBuildConfiguration section */
+		B1ABC3378D11AA6A8A4C7C70 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				SDKROOT = iphoneos;
+			};
+			name = Debug;
+		};
+		52C74CA14B3862E2ABA03B9B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				SDKROOT = iphoneos;
+			};
+			name = Release;
+		};
+		D313B865D39E22979F7894EE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_DEBUG_DYLIB = NO;
+				GCC_PREPROCESSOR_DEFINITIONS = ("$(inherited)", "DAISY_EXTERNAL_W64_IMAGES=1");
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)", "$(SRCROOT)/guest", "$(SRCROOT)/../../w64", "$(SRCROOT)/../../runtime/arm64");
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = ("$(inherited)", "-Wl,-U,_a64lift_begin", "-Wl,-U,_a64lift_end");
+				PRODUCT_BUNDLE_IDENTIFIER = local.daisy.DaisyProbe64;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				GCC_OPTIMIZATION_LEVEL = 1;
+			};
+			name = Debug;
+		};
+		48457853084D9CE65869708C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_DEBUG_DYLIB = NO;
+				GCC_PREPROCESSOR_DEFINITIONS = ("$(inherited)", "DAISY_EXTERNAL_W64_IMAGES=1");
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)", "$(SRCROOT)/guest", "$(SRCROOT)/../../w64", "$(SRCROOT)/../../runtime/arm64");
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = ("$(inherited)", "-Wl,-U,_a64lift_begin", "-Wl,-U,_a64lift_end");
+				PRODUCT_BUNDLE_IDENTIFIER = local.daisy.DaisyProbe64;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				GCC_OPTIMIZATION_LEVEL = s;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+/* Begin XCConfigurationList section */
+		83E2E19A3D71D23959A50B79 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B1ABC3378D11AA6A8A4C7C70,
+				52C74CA14B3862E2ABA03B9B,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A26402982C556E0D564F15C2 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D313B865D39E22979F7894EE,
+				48457853084D9CE65869708C,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = EDDB20423645E2E46E431FFE;
+}
