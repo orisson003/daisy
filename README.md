@@ -25,9 +25,10 @@ The project grew out of getting classic 32-bit Windows games running on iPadOS 2
 ```sh
 python3 tools/build_ios.py /path/to/game build/MyGame MyGame.exe --auto \
   --name MyGame \
-  --bundle-id local.daisy.MyGame \
-  --provision-steam
+  --bundle-id local.daisy.MyGame
 ```
+
+For a Steam game that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac.
 
 Open `build/MyGame/MyGame.xcodeproj` in Xcode, select your Development Team and connected iPad, and press **⌘R**. See [docs/IOS.md](docs/IOS.md) for full options (Wi-Fi pairing, cutscenes, device families, and headless `xcodebuild` checks).
 

@@ -23,14 +23,15 @@ This fork extends [DAISY](https://github.com/nullmoth/daisy) with an isolated iO
 # Convert a 32-bit Windows game into an iPad Xcode project:
 python3 tools/build_ios.py /path/to/game build/MyGame MyGame.exe --auto \
     --name MyGame \
-    --bundle-id local.daisy.MyGame \
-    --provision-steam
+    --bundle-id local.daisy.MyGame
 
 # Optional: verify the project compiles via xcodebuild (without signing):
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   xcodebuild -project build/MyGame/MyGame.xcodeproj -scheme MyGame \
   -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
 ```
+
+For a Steam game that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac.
 
 Then open `build/MyGame/MyGame.xcodeproj` in Xcode, pick your Development Team and connected iPad, and click **Run**.
 
