@@ -316,6 +316,12 @@ void a64_go(cpu_t *c) {
 __attribute__((weak)) volatile uint32_t *pe2_poll_word(void) { static volatile uint32_t never; return &never; }
 __attribute__((weak)) void pe2_ts_cpu(void *cpu) { (void)cpu; }
 __attribute__((weak)) void pe2_safepoint(void) { }
+/* the guest/native crossings loader.c marks (tstate.h): with no collector there is nothing to tell, so the same
+   defaults; without them a runtime that links loader.c but not k32_core.c (the iPadOS probe) failed to link. */
+__attribute__((weak)) int pe2_guest_enter(void) { return 0; }
+__attribute__((weak)) void pe2_guest_leave(int prev) { (void)prev; }
+__attribute__((weak)) int pe2_native_enter(void) { return -1; }
+__attribute__((weak)) void pe2_native_leave(int prev) { (void)prev; }
 
 /* ---------------------------------------------------------------- native -> guest */
 static __thread cpu_t *t_cpu;
