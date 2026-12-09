@@ -1,0 +1,35 @@
+--- a/mono/tools/offsets-tool/offsets-tool.py
++++ b/mono/tools/offsets-tool/offsets-tool.py
+@@ -146,6 +146,14 @@
+ 			self.target = Target ("TARGET_X86", "", MACIOS_DEFINES)
+ 			self.target_args += ["-arch", "i386"]
+ 			self.target_args += ["-isysroot", args.sysroot]
++		# DAISY: a 32-bit Windows target (mingw-w64), for the runtime and images of a 32-bit Unity engine; the mingw
++		# headers are the sysroot's include folder and any --prefix given (each an include folder)
++		elif "i686-w64-mingw32" == args.abi:
++			require_sysroot (args)
++			self.target = Target ("TARGET_X86", "TARGET_WIN32", ["MONO_CROSS_COMPILE", "USE_MONO_CTX"])
++			self.target_args += ["--target=i686-w64-windows-gnu", "-I", args.sysroot + "/include"]
++			for prefix in args.prefixes or []:
++				self.target_args += ["-I", prefix]
+ 		elif "x86_64-apple-darwin10" == args.abi:
+ 			require_sysroot (args)
+ 			self.target = Target ("TARGET_AMD64", "", MACIOS_DEFINES)
+@@ -343,7 +351,8 @@
+ 			f.write ("#ifdef " + target.arch_define + "\n")
+ 		if target.platform_define:
+ 			f.write ("#ifdef " + target.platform_define + "\n")
+-		f.write ("#ifndef HAVE_BOEHM_GC\n")
++		# DAISY: the offsets hold for a Boehm runtime too (measured on the target build tree, configured for Boehm);
++		# without them a Boehm cross compiler to a 32-bit target used its own 64-bit layout
+ 		f.write ("#define HAS_CROSS_COMPILER_OFFSETS\n")
+ 		f.write ("#if defined (USE_CROSS_COMPILE_OFFSETS) || defined (MONO_CROSS_COMPILE)\n")
+ 
+@@ -374,7 +383,6 @@
+ 		f.write ("#endif //disable jit check\n")
+ 					
+ 		f.write ("#endif //cross compiler checks\n")
+-		f.write ("#endif //gc check\n")
+ 		if target.arch_define:
+ 			f.write ("#endif //" + target.arch_define + "\n")
+ 		if target.platform_define:

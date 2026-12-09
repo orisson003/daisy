@@ -299,9 +299,13 @@ C(iswdigit, int, uint16_t c) { return c >= '0' && c <= '9'; }
 C(_finite, int, double x) { return isfinite(x); }
 C(_isnan, int, double x) { return isnan(x); }
 C(_fpclass, int, double x) { int s = signbit(x) != 0; switch (fpclassify(x)) { case FP_NAN: return 2; case FP_INFINITE: return s ? 4 : 0x200; case FP_ZERO: return s ? 0x20 : 0x40; case FP_SUBNORMAL: return s ? 0x10 : 0x80; default: return s ? 8 : 0x100; } }
-#ifdef __aarch64__
+#if W64_LIFTED
 #define STMXCSR(m) ((m) = a64_cpu()->mxcsr)   /* the program's SSE status lives in its register file */
 #define LDMXCSR(m) (a64_cpu()->mxcsr = (m))
+#elif defined(__aarch64__)   /* a .NET program on arm64: no SSE; the status a caller sets is kept per thread */
+static __thread uint32_t g_mxcsr = 0x1f80;
+#define STMXCSR(m) ((m) = g_mxcsr)
+#define LDMXCSR(m) (g_mxcsr = (m))
 #else
 #define STMXCSR(m) __asm__("stmxcsr %0" : "=m"(m))
 #define LDMXCSR(m) __asm__("ldmxcsr %0" : : "m"(m))

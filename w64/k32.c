@@ -34,8 +34,10 @@ static void *trun(void *p) { obj *o = p; g_self = o; w64_thread_attach(); reg(o)
 static uint64_t thr(void *f, void *arg, uint32_t *id, uint64_t stk, int susp) {
     obj *o = calloc(1, sizeof *o); o->susp = susp; o->kind = 1; o->f = f; o->arg = arg; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0);
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, stk < (1 << 20) ? 1 << 20 : (stk + 0xffff) & ~0xffffull); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&o->t, &a, trun, o)) { free(o); return 0; }
-    uint64_t t; pthread_threadid_np(o->t, &t); if (id) *id = (uint32_t)t; return (uint64_t)o; }
+    if (pthread_create(&o->t, &a, trun, o)) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: CreateThread: pthread_create failed (%s)\n", strerror(errno)); free(o); return 0; }
+    uint64_t t; pthread_threadid_np(o->t, &t); if (id) *id = (uint32_t)t;
+    { const char *e = getenv("W64_NTRACE"); if (e && atoi(e) >= 2) fprintf(stderr, "w64: CreateThread(start %p%s) = %p\n", f, susp ? ", suspended" : "", (void *)o); }
+    return (uint64_t)o; }
 uint64_t w64_thread(void *f, void *arg, uint32_t *id, uint64_t stk) { return thr(f, arg, id, stk, 0); }
 uint64_t w64_thread_fl(void *f, void *arg, uint32_t *id, uint64_t stk, uint32_t fl) { return thr(f, arg, id, stk, fl >> 2 & 1); }
 K(CreateThread, uint64_t, void *sa, uint64_t stk, void *f, void *arg, uint32_t fl, uint32_t *id) { return w64_thread_fl(f, arg, id, stk, fl); }
@@ -47,23 +49,26 @@ void w64_unname(uint64_t);
    outlived its unlock made every later QSettings write in Audacity wait on it forever. */
 static char *g_doc[0x10000 - 0x100];
 /* named pipes: below, after the events they signal */
-static int pipe_is(int fd); static void pipe_close(int fd); static uint64_t pipe_open(const char *name);
+static int pipe_is(int fd); static void pipe_close(int fd); static uint64_t pipe_open(const char *name); static void share_close(int fd);
 static int pipe_rw(int fd, void *b, uint32_t n, uint32_t *got, uint64_t *ov, int wr);
 K(CloseHandle, int, uint64_t h) { if (h > 0x10000) w64_unname(h); w64_timer_close((void *)h);
-    if (h >= 0x100 && h < 0x10000) { pipe_close((int)h - 0x100); int r = !close((int)h - 0x100); char *d = g_doc[h - 0x100]; if (d) { g_doc[h - 0x100] = 0; unlink(d); free(d); } return r; }
+    if (h >= 0x100 && h < 0x10000) { pipe_close((int)h - 0x100); share_close((int)h - 0x100); void w64_iocp_forget(uint64_t); w64_iocp_forget(h); int r = !close((int)h - 0x100); char *d = g_doc[h - 0x100]; if (d) { g_doc[h - 0x100] = 0; unlink(d); free(d); } return r; }
     return 1; }
 /* condition variables live in the program's 8-byte slot as a pointer */
-static pthread_cond_t *cvp(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { pthread_cond_t *c = malloc(sizeof *c); pthread_cond_init(c, 0); __atomic_store_n(v, c, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
+/* each has a wake count: a sleeper with a slim lock reads it under g_cvm before it lets the lock go, so a wake that
+   comes between the two is never lost (the slim-lock form used to re-check every 2 ms and never time out) */
+typedef struct { pthread_cond_t c; uint64_t gen; } cvobj;
+static pthread_mutex_t g_cvm = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t *cvp(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { cvobj *c = calloc(1, sizeof *c); pthread_cond_init(&c->c, 0); __atomic_store_n(v, c, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
 K(InitializeConditionVariable, void, void **v) { *v = 0; }
-K(WakeConditionVariable, void, void **v) { pthread_cond_signal(cvp(v)); }
-K(WakeAllConditionVariable, void, void **v) { pthread_cond_broadcast(cvp(v)); }
+K(WakeConditionVariable, void, void **v) { cvobj *c = (cvobj *)cvp(v); pthread_mutex_lock(&g_cvm); c->gen++; pthread_cond_signal(&c->c); pthread_mutex_unlock(&g_cvm); }
+K(WakeAllConditionVariable, void, void **v) { cvobj *c = (cvobj *)cvp(v); pthread_mutex_lock(&g_cvm); c->gen++; pthread_cond_broadcast(&c->c); pthread_mutex_unlock(&g_cvm); }
 K(SleepConditionVariableCS, int, void **v, pthread_mutex_t **cs, uint32_t ms) {
     if (ms == 0xffffffff) return !pthread_cond_wait(cvp(v), *cs);
     struct timespec ts = {ms / 1000, ms % 1000 * 1000000}; if (pthread_cond_timedwait_relative_np(cvp(v), *cs, &ts)) { err(1460); return 0; } return 1; }
 K(InitializeCriticalSectionAndSpinCount, int, pthread_mutex_t **c, uint32_t n) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); *c = malloc(sizeof **c); pthread_mutex_init(*c, &a); return 1; }
 static uint8_t g_tlsu[1088];   /* 64 slots in the thread block, the rest behind its expansion pointer */
 static uint64_t *tlsp(uint32_t i, int make) { uint8_t *t = w64_teb(); if (i < 64) return (uint64_t *)(t + 0x1480) + i; uint64_t **x = (uint64_t **)(t + 0x1780); if (!*x && make) *x = calloc(1024, 8); return *x ? *x + (i - 64) : 0; }
-int w64_jit(void);
 /* A new slot reads 0 on EVERY thread, as on Windows, not just on the one that allocated it: each slot has a generation,
    bumped by TlsAlloc and TlsFree, and a thread's value counts only if it was stored under the current generation.
    Without it, a slot freed and handed out again kept the old owner's value on other threads (a stale pointer read
@@ -74,9 +79,6 @@ K(TlsFree, int, uint32_t i) { if (i >= 1088 || !g_tlsu[i]) { err(87); return 0; 
 K(TlsGetValue, uint64_t, uint32_t i) { if (i >= 1088) { err(87); return 0; } err(0); uint64_t *p = tlsp(i, 0); if (!p) return 0;
     if (t_tlsgen[i] != __atomic_load_n(&g_tlsgen[i], __ATOMIC_ACQUIRE)) { *p = 0; t_tlsgen[i] = g_tlsgen[i]; } return *p; }
 K(TlsSetValue, int, uint32_t i, uint64_t v) { if (i >= 1088) { err(87); return 0; } t_tlsgen[i] = __atomic_load_n(&g_tlsgen[i], __ATOMIC_ACQUIRE); *tlsp(i, 1) = v; 
-#ifndef __aarch64__
-    if (i < 64 && w64_jit()) { uint64_t o = 0x1480 + i * 8; __asm__ volatile("movq %0, %%gs:(%1)" : : "r"(v), "r"(o)); }
-#endif
     return 1; }
 K(SetLastError, void, uint32_t e) { err(e); }
 K(EncodePointer, void *, void *p) { return p; }
@@ -95,7 +97,16 @@ K(InterlockedPushEntrySList, void *, void **h, void **e) { pthread_mutex_lock(&g
 K(InterlockedFlushSList, void *, void **h) { pthread_mutex_lock(&g_sl); void *o = h[1]; h[1] = 0; pthread_mutex_unlock(&g_sl); return o; }
 K(InitializeSListHead, void, void **h) { h[0] = h[1] = 0; }
 /* the program's own folder (W64_SUB below C:\\daisy), the current folder, and full names with . and .. taken out */
-const char *w64_exedir(void) { static char b[512]; if (!b[0]) { const char *s = getenv("W64_SUB"); snprintf(b, 512, "C:\\daisy%s%s", s && *s ? "\\" : "", s ? s : ""); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; } return b; }
+/* a system DLL's file name: a .NET program reads the file's version (RichTextBox reads MsftEdit.dll's) through its own
+   file functions, so in DAISY_MANAGED it names a file that exists, the program's own */
+#define W64_PATHFMT "%s\\%s"
+#ifdef DAISY_MANAGED
+#define W64_NATNAME(h) (w64_main ? w64_main->name : "app.exe")
+#else
+#define W64_NATNAME(h) ((const char *)(h))
+#endif
+const char *w64_exedir(void) { static char b[512];
+    if (!b[0]) { const char *s = getenv("W64_SUB"); snprintf(b, 512, "C:\\daisy%s%s", s && *s ? "\\" : "", s ? s : ""); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; } return b; }
 const char *w64_cwdwin(void) { static __thread char b[1100]; char c[1024], r[1024]; const char *e = getenv("W64_ROOT"); if (!getcwd(c, 1024)) return "C:\\daisy"; if (e && realpath(e, r)) { size_t n = strlen(r); if (!strncmp(c, r, n) && (!c[n] || c[n] == '/')) snprintf(b, 1100, "C:\\daisy%s", c + n); else snprintf(b, 1100, "C:%s", c); } else snprintf(b, 1100, "C:\\daisy"); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; return b; }
 int w64_fullpath(const char *n, char *o, int c) { char t[2300]; if (!strncmp(n, "\\\\", 2) || !strncmp(n, "//", 2)) { int k = snprintf(o, c, "%s", n); return k; } if (n[0] && n[1] == ':') snprintf(t, sizeof t, "%s", n); else if (n[0] == '\\' || n[0] == '/') snprintf(t, sizeof t, "C:%s", n); else snprintf(t, sizeof t, "%s\\%s", w64_cwdwin(), n); int slash = 0, k = 0; for (char *q = t; *q; q++) if (*q == '/') *q = '\\'; size_t tl = strlen(t); slash = tl > 3 && t[tl - 1] == '\\';
     o[0] = t[0]; o[1] = ':'; k = 2; char *p = t + 2, *seg; while ((seg = strsep(&p, "\\"))) { if (!*seg || !strcmp(seg, ".")) continue; if (!strcmp(seg, "..")) { while (k > 2 && o[--k] != '\\') ; if (k < 2) k = 2; continue; } if (k + (int)strlen(seg) + 2 >= c) break; o[k++] = '\\'; strcpy(o + k, seg); k += strlen(seg); } if (k == 2 || slash) o[k++] = '\\'; o[k] = 0; return k; }
@@ -104,8 +115,44 @@ K(GetModuleHandleW, void *, const uint16_t *n) { if (!n) return (void *)(w64_mai
 K(LoadLibraryExW, void *, const uint16_t *n, void *f, uint32_t fl) { char b[1024]; nar(n, b, 1024); void *h = w64_module(b); if (!h) err(126); return h; }
 K(LoadLibraryExA, void *, const char *n, void *f, uint32_t fl) { void *h = w64_module(n); if (!h) err(126); return h; }
 K(FreeLibrary, int, void *h) { return 1; }
-K(GetModuleFileNameA, uint32_t, void *h, char *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = h; char s[512]; int k = snprintf(s, 512, "%s\\%s", w64_exedir(), nm); for (int i = 0; i <= k && i < (int)n; i++) b[i] = s[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
-K(GetModuleFileNameW, uint32_t, void *h, uint16_t *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = h; char s[512]; int k = snprintf(s, 512, "%s\\%s", w64_exedir(), nm); for (int i = 0; i <= k && i < (int)n; i++) b[i] = s[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
+/* a module's file name with the case it has on disk. Module names are kept in lower case (Windows finds a DLL
+   whatever its case), but a program builds paths from its own file name: Unity takes "<exe>_Data" from it, and a
+   lower-case "kuppi's jenga game_Data" made Mono load the same assembly twice under two paths (it compares paths
+   by case), so the second copy had no ahead-of-time code. The file is asked for its real path (F_GETPATH); a file
+   that is not there keeps the stored name. */
+#include <dirent.h>
+static int hpath(const char *w, char *o, int n);
+static int mod_u16(const char *s, uint16_t *o, int n) {   /* UTF-8 to UTF-16 with its NUL; returns the units before it */
+    const uint8_t *p = (const uint8_t *)s; int k = 0;
+    while (*p && k < n - 2) { uint32_t c = *p++;
+        if (c >= 0xf0 && p[0] && p[1] && p[2]) { c = (c & 7) << 18 | (p[0] & 63) << 12 | (p[1] & 63) << 6 | (p[2] & 63); p += 3; }
+        else if (c >= 0xe0 && p[0] && p[1]) { c = (c & 15) << 12 | (p[0] & 63) << 6 | (p[1] & 63); p += 2; }
+        else if (c >= 0xc0 && p[0]) { c = (c & 31) << 6 | (p[0] & 63); p += 1; }
+        if (c > 0xffff) { c -= 0x10000; o[k++] = 0xd800 | c >> 10; o[k++] = 0xdc00 | (c & 0x3ff); } else o[k++] = c; }
+    o[k] = 0; return k; }
+static const char *mod_realcase(const char *nm) {
+    static struct { const char *k; char v[256]; } c[64]; static int nc; static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
+    const char *r = nm; pthread_mutex_lock(&lk);
+    for (int i = 0; i < nc; i++) if (c[i].k == nm) { r = c[i].v; goto out; }
+    { char w[600], h[1024], pth[PATH_MAX]; snprintf(w, sizeof w, W64_PATHFMT, w64_exedir(), nm);
+      if (nc < 64 && hpath(w, h, sizeof h)) { int fd = open(h, O_RDONLY); if (fd >= 0) {
+          if (!fcntl(fd, F_GETPATH, pth)) { const char *b = strrchr(pth, '/'); if (b && !strcasecmp(b + 1, nm)) { c[nc].k = nm; snprintf(c[nc].v, 256, "%s", b + 1); r = c[nc++].v; } }
+          close(fd); } } }
+    /* the file is not in the folder (a converted program ships no .exe): the case comes from the folder's listing,
+       an entry with the same name, or for a program its <name>_Data folder (Unity's), whose stem is the program's */
+    if (r == nm && nc < 64) { char h[1024]; const char *dot = strrchr(nm, '.'); size_t stem = dot ? (size_t)(dot - nm) : strlen(nm);
+        char w[600]; snprintf(w, sizeof w, "%s", w64_exedir());
+        DIR *d = hpath(w, h, sizeof h) ? opendir(h) : 0; struct dirent *e;
+        while (d && (e = readdir(d))) {
+            size_t n = strlen(e->d_name);
+            if (!strcasecmp(e->d_name, nm)) { snprintf(c[nc].v, 256, "%s", e->d_name); c[nc].k = nm; r = c[nc++].v; break; }
+            if (stem && n == stem + 5 && !strncasecmp(e->d_name, nm, stem) && !strcasecmp(e->d_name + stem, "_Data")) {
+                snprintf(c[nc].v, 256, "%.*s%s", (int)stem, e->d_name, dot ? dot : ""); c[nc].k = nm; r = c[nc++].v; break; } }
+        if (d) closedir(d); }
+out: pthread_mutex_unlock(&lk); return r; }
+const char *w64_mod_realcase(const char *nm) { return mod_realcase(nm); }   /* loader.c: argv[0] */
+K(GetModuleFileNameA, uint32_t, void *h, char *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); nm = mod_realcase(nm); char s[512]; int k = snprintf(s, 512, W64_PATHFMT, w64_exedir(), nm); for (int i = 0; i <= k && i < (int)n; i++) b[i] = s[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
+K(GetModuleFileNameW, uint32_t, void *h, uint16_t *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); nm = mod_realcase(nm); char s[512]; snprintf(s, 512, W64_PATHFMT, w64_exedir(), nm); uint16_t t[512]; int k = mod_u16(s, t, 512); for (int i = 0; i <= k && i < (int)n; i++) b[i] = t[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
 K(GetSystemInfo, void, uint32_t *s) { memset(s, 0, 48); s[0] = 9; s[1] = 4096; ((uint64_t *)s)[1] = 0x10000; ((uint64_t *)s)[2] = 0x7ffffffeffffull; int n = 1; size_t z = 4; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); ((uint64_t *)s)[3] = n >= 64 ? ~0ull : (1ull << n) - 1; s[8] = n; s[9] = 8664; s[10] = 0x10000; ((uint16_t *)s)[22] = 6; }
 K(GlobalMemoryStatusEx, int, uint32_t *s) { uint64_t m = 0; size_t z = 8; sysctlbyname("hw.memsize", &m, &z, 0, 0); uint64_t *q = (uint64_t *)s; s[1] = 50; q[1] = m; q[2] = m / 2; q[3] = m * 2; q[4] = m; q[5] = 0x7ffffffe0000ull; q[6] = q[5] / 2; return 1; }
 K(GetCPInfo, int, uint32_t cp, uint32_t *i) { memset(i, 0, 20); i[0] = 1; ((uint8_t *)i)[4] = '?'; return 1; }
@@ -119,7 +166,11 @@ K(GetFileInformationByHandleEx, int, uint64_t h, int c, uint8_t *o, uint32_t n) 
 K(SetConsoleCtrlHandler, int, void *f, int a) { return 1; }
 K(SetPriorityClass, int, void *p, uint32_t c) { return 1; }
 K(FormatMessageA, uint32_t, uint32_t f, void *s, uint32_t e, uint32_t l, char *b, uint32_t n, void *a) { return f & 0x100 ? 0 : snprintf(b, n, "Windows error %u", e); }
-K(GetTempPathA, uint32_t, uint32_t n, char *b) { return snprintf(b, n, "%s", w64_tmpdir()); }
+/* the temporary folder, both forms the same: this user's own (w64_tmpdir), written the Windows way ("\\var\\...\\T\\",
+   a rooted path hpath turns back). The wide form used to say C:\\tmp\\, the shared /tmp the per-user folder exists to
+   avoid, and Unity failed to make its folders under it. A buffer too small gets the size it needs, as on Windows. */
+static int tmpw(char *b, int n) { int k = snprintf(b, n, "%s", w64_tmpdir()); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; return k; }
+K(GetTempPathA, uint32_t, uint32_t n, char *b) { char t[200]; int k = tmpw(t, sizeof t); if (!b || (uint32_t)k + 1 > n) return k + 1; memcpy(b, t, k + 1); return k; }
 K(MultiByteToWideChar, int, uint32_t cp, uint32_t fl, const uint8_t *s, int n, uint16_t *o, int cap) {
     int k = 0; if (n < 0) n = (int)strlen((char *)s) + 1;
     for (int i = 0; i < n;) { uint32_t c = s[i++]; int x = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0; if (x) { c &= 0x3f >> x; while (x-- && i < n) c = c << 6 | (s[i++] & 63); }
@@ -145,10 +196,9 @@ K(HeapFree, int, void *h, uint32_t f, void *p) { free(p); return 1; }
 K(LocalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(f & 0x40 ? calloc(1, n ? n : 1) : malloc(n ? n : 1), n); }
 K(LocalFree, void *, void *p) { free(p); return 0; }
 /* reserve and commit are the same here: memory is only used when touched. Placement at 64 KB like Windows. */
-static struct { uint64_t a, n; } g_va[16384]; static pthread_mutex_t g_vam = PTHREAD_MUTEX_INITIALIZER;
-/* a program whose own engine makes code (Unity with Mono) is built with --jit; nothing else may have writable code */
-int w64_jit(void) { static int v = -1; if (v < 0) v = getenv("W64_JIT") && atoi(getenv("W64_JIT")); return v; }
-int w64_is_code(uint64_t a);
+/* every reservation, so VirtualFree and a later commit find it; grows with the program (a fixed 16384 entries left the
+   rest unrecorded: never freed, and a commit inside them made a new mapping) */
+static struct vae { uint64_t a, n; } *g_va; static int g_vacap; static pthread_mutex_t g_vam = PTHREAD_MUTEX_INITIALIZER;
 /* On arm64 the program's code runs as lifted blocks, never from its own pages: they are never executable, so a jump into
    them faults and is handled (a64glue.c). Executable requests become readable ones there. */
 #if defined(__aarch64__)
@@ -156,30 +206,36 @@ int w64_is_code(uint64_t a);
 #else
 #define PX PROT_EXEC
 #endif
-static int prot(uint32_t p) { switch (p & 0xff) { case 1: return PROT_NONE; case 2: return PROT_READ; case 4: case 8: return PROT_READ | PROT_WRITE; case 0x10: case 0x20: return PROT_READ | PX; case 0x40: case 0x80: if (w64_jit()) return PROT_READ | PROT_WRITE | PX; return -1; default: return -1; } }
+static int prot(uint32_t p) { switch (p & 0xff) { case 1: return PROT_NONE; case 2: return PROT_READ; case 4: case 8: return PROT_READ | PROT_WRITE; case 0x10: case 0x20: return PROT_READ | PX; case 0x40: case 0x80: return -1; default: return -1; } }   /* writable code (0x40/0x80) is refused: see VirtualAlloc */
 /* Windows pages are 4 KB; Apple silicon pages are 16 KB. hp_lo/hp_hi widen a range to whole host pages (equal on Intel). */
 static uint64_t hp_lo(uint64_t a) { uint64_t ps = (uint64_t)getpagesize(); return a & ~(ps - 1); }
 static uint64_t hp_hi(uint64_t a) { uint64_t ps = (uint64_t)getpagesize(); return (a + ps - 1) & ~(ps - 1); }
 int w64_has_luajit(void);
+int w64_codegen(uint64_t addr, uint64_t n, uint32_t prot, const char *call, uint64_t ret); uint64_t w64_guest_ret(uint64_t host_ret);   /* w64/codegen.c */
 K(VirtualAlloc, void *, uint64_t a, uint64_t n, uint32_t t, uint32_t p) {
+    /* MEM_RESET (0x80000): the pages' contents are no longer needed, the range stays committed; MEM_RESET_UNDO
+       (0x1000000): wanted again. Both answer the address, as on Windows (a NULL here read as out of memory). */
+    if (t & 0x1080000) { if (!a || !n) { err(87); return 0; } uint64_t lo = hp_hi(a), hi = hp_lo(a + n); if ((t & 0x80000) && hi > lo) madvise((void *)lo, hi - lo, MADV_FREE); return (void *)a; }
     if ((t & 0x100000) && w64_has_luajit()) {   /* LuaJIT's code memory: refused, so it keeps running Lua in its interpreter */
         static int once; if (!once++) fprintf(stderr, "w64: LuaJIT found: its compiler stays off and Lua runs in its interpreter\n");
         err(8); return 0;
     }
-    int pr = prot(p); if (pr < 0) { static int once; if (!once++) fprintf(stderr, "w64: memory for run-time code refused; the program must use its built-in path\n"); err(5); return 0; }
+    /* writable code (a run-time code generator): w64/codegen.c names the library and its generator, and either refuses
+       it (one with an interpreter to fall back to) or stops the program by name */
+    if ((p & 0xff) == 0x40 || (p & 0xff) == 0x80) { if (w64_codegen(a, n, p, "VirtualAlloc", w64_guest_ret((uint64_t)__builtin_return_address(0)))) { err(8); return 0; } }
+    int pr = prot(p); if (pr < 0) { static int once; if (!once++) fprintf(stderr, "w64: refused: this program asked for memory to write machine code into while it runs (a run-time code generator), which DAISY does not ship; it must use its built-in path\n"); err(5); return 0; }
     if (!n || n > 1ull << 46 || a > 1ull << 47) { err(87); return 0; }
     if (a && (t & 0x2000)) { n += a & 0xffff; a &= ~0xffffull; }   /* a reservation starts on the 64 KB allocation granularity, as on Windows */
     n = ((a & 4095) + n + 4095) & ~4095ull; a &= ~4095ull; pthread_mutex_lock(&g_vam); void *r = 0;
-    for (int i = 0; a && i < 16384; i++) if (g_va[i].n && a >= g_va[i].a && a + n <= g_va[i].a + g_va[i].n) { if (t & 0x2000) { pthread_mutex_unlock(&g_vam); err(487); return 0; } if (t & 0x1000) { uint64_t lo = hp_lo(a), hi = hp_hi(a + n);   /* a host page shared with other Windows pages keeps read+write */
+    for (int i = 0; a && i < g_vacap; i++) if (g_va[i].n && a >= g_va[i].a && a + n <= g_va[i].a + g_va[i].n) { if (t & 0x2000) { pthread_mutex_unlock(&g_vam); err(487); return 0; } if (t & 0x1000) { uint64_t lo = hp_lo(a), hi = hp_hi(a + n);   /* a host page shared with other Windows pages keeps read+write */
         if (mprotect((void *)lo, hi - lo, (lo != a || hi != a + n) ? pr | PROT_READ | PROT_WRITE : pr) == 0) r = (void *)a; } pthread_mutex_unlock(&g_vam); return r; }
     if (a) { uint64_t w = hp_lo(a), wn = hp_hi(a + n) - w; void *q = mmap((void *)w, wn, t & 0x1000 ? pr : PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
         if (q != (void *)w) { if (q != MAP_FAILED) munmap(q, wn); r = 0; } else { r = (void *)a; n = a + n - w; a = w; } }
     else { /* well above 4 GB, where Windows puts them: engines compress pointers on that assumption */ static uint64_t hint = 0x20000000000ull; uint8_t *m = mmap((void *)hint, n + 0x10000, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); if (m != MAP_FAILED) { if ((uint64_t)m >= hint && (uint64_t)m < hint + (1ull << 40)) hint = (uint64_t)m + n + 0x10000; uint64_t b = ((uint64_t)m + 0xffff) & ~0xffffull; if (b > (uint64_t)m) munmap(m, b - (uint64_t)m); uint64_t e = (uint64_t)m + n + 0x10000; if (e > b + n) munmap((void *)(b + n), e - b - n); if (t & 0x1000) mprotect((void *)b, n, pr); r = (void *)b; } }
-    if (r) { int i = 0; while (i < 16384 && g_va[i].n) i++; if (i < 16384) { g_va[i].a = a ? a : (uint64_t)r; g_va[i].n = hp_hi(n); } } else err(8);
+    if (r) { int i = 0; while (i < g_vacap && g_va[i].n) i++; if (i == g_vacap) { int nc = g_vacap ? g_vacap * 2 : 16384; struct vae *nv = realloc(g_va, sizeof *nv * (size_t)nc); if (nv) { memset(nv + g_vacap, 0, sizeof *nv * (size_t)(nc - g_vacap)); g_va = nv; g_vacap = nc; } } if (i < g_vacap) { g_va[i].a = a ? a : (uint64_t)r; g_va[i].n = hp_hi(n); } } else err(8);
     if (getenv("W64_VA")) fprintf(stderr, "VA %llx+%llx t%x p%x -> %p\n", a, n, t, p, r);
     pthread_mutex_unlock(&g_vam); return r; }
-int w64_is_code(uint64_t a) { if (!w64_jit()) return 0; for (int i = 0; i < 16384; i++) if (g_va[i].n && a - g_va[i].a < g_va[i].n) return 1; return 0; }
-K(VirtualFree, int, uint64_t a, uint64_t n, uint32_t t) { if (getenv("W64_VA")) fprintf(stderr, "VF %llx+%llx t%x\n", a, n, t); int ok = 0; pthread_mutex_lock(&g_vam); for (int i = 0; i < 16384; i++) if (g_va[i].n && a >= g_va[i].a && a < g_va[i].a + g_va[i].n) { if (t & 0x8000) { munmap((void *)g_va[i].a, g_va[i].n); g_va[i].n = 0; } else { uint64_t end = g_va[i].a + g_va[i].n, s = a & ~4095ull, e; if (!n) { s = g_va[i].a; e = end; } else { if (n > end - a) break; e = (a + n + 4095) & ~4095ull; } s = hp_hi(s); e = hp_lo(e);   /* only whole host pages are dropped: a shared one still holds committed Windows pages */
+K(VirtualFree, int, uint64_t a, uint64_t n, uint32_t t) { if (getenv("W64_VA")) fprintf(stderr, "VF %llx+%llx t%x\n", a, n, t); int ok = 0; pthread_mutex_lock(&g_vam); for (int i = 0; i < g_vacap; i++) if (g_va[i].n && a >= g_va[i].a && a < g_va[i].a + g_va[i].n) { if (t & 0x8000) { munmap((void *)g_va[i].a, g_va[i].n); g_va[i].n = 0; } else { uint64_t end = g_va[i].a + g_va[i].n, s = a & ~4095ull, e; if (!n) { s = g_va[i].a; e = end; } else { if (n > end - a) break; e = (a + n + 4095) & ~4095ull; } s = hp_hi(s); e = hp_lo(e);   /* only whole host pages are dropped: a shared one still holds committed Windows pages */
             if (e > s && mmap((void *)s, e - s, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) == MAP_FAILED) break; } ok = 1; break; } pthread_mutex_unlock(&g_vam); return ok; }
 K(DisableThreadLibraryCalls, int, void *h) { return 1; }
 const char *w64_pgetenv(const char *); char **w64_penv(void); void w64_penv_changed(void);
@@ -187,60 +243,69 @@ K(GetEnvironmentVariableA, uint32_t, const char *n, char *b, uint32_t c) { const
 K(OutputDebugStringA, void, const char *s) { fprintf(stderr, "%s", s); }
 K(GetVersion, uint32_t, void) { return 0x4a61000a; }
 K(lstrcmpiA, int, const char *a, const char *b) { return strcasecmp(a, b); }
-/* There is no registry, except the values Steam sets on Windows, which the Steam bridge (steam64.m) gives when a
-   game has it; these weak definitions answer "missing" for every other program. */
-__attribute__((weak)) int w64_steam_regkey(const char *k) { return 0; }
-__attribute__((weak)) int w64_steam_regval(int key, const char *name, uint32_t *type, uint8_t *buf, uint32_t *len) { return 2; }
-#define ST_KEY0 0x5700   /* handles: ST_KEY0 + 1 = Software\Valve\Steam, + 2 = its ActiveProcess */
-static int reg_open(void *k, const char *s, void **h) {
-    char p[300]; uintptr_t kk = (uintptr_t)k;
-    if (kk == ST_KEY0 + 1) snprintf(p, sizeof p, "software\\valve\\steam\\%s", s ? s : ""); else snprintf(p, sizeof p, "%s", s ? s : "");
-    size_t n = strlen(p); while (n && p[n - 1] == '\\') p[--n] = 0;
-    int r = (kk == ST_KEY0 + 1 && (!s || !*s)) ? 1 : w64_steam_regkey(p);
-    if (!r) return 2;
-    if (h) *h = (void *)(uintptr_t)(ST_KEY0 + r); return 0;
-}
-W64(advapi32, RegOpenKeyExA, int, void *k, const char *s, uint32_t o, uint32_t a, void **h) { return reg_open(k, s, h); }
-W64(advapi32, RegOpenKeyExW, int, void *k, const uint16_t *s, uint32_t o, uint32_t a, void **h) { char b[300]; int i = 0; for (; s && s[i] && i < 299; i++) b[i] = (char)s[i]; b[i] = 0; return reg_open(k, b, h); }
-W64(advapi32, RegOpenKeyA, int, void *k, const char *s, void **h) { return reg_open(k, s, h); }
-W64(advapi32, RegCloseKey, int, void *k) { return 0; }
-W64(advapi32, RegQueryValueExA, int, void *k, const char *n, void *r, uint32_t *t, uint8_t *d, uint32_t *s) {
-    uintptr_t kk = (uintptr_t)k; if (kk != ST_KEY0 + 1 && kk != ST_KEY0 + 2) return 2;
-    return w64_steam_regval((int)(kk - ST_KEY0), n, t, d, s);
-}
-W64(advapi32, RegQueryValueExW, int, void *k, const uint16_t *n, void *r, uint32_t *t, uint8_t *d, uint32_t *s) {
-    uintptr_t kk = (uintptr_t)k; if (kk != ST_KEY0 + 1 && kk != ST_KEY0 + 2) return 2;
-    char nb[64]; int i = 0; for (; n && n[i] && i < 63; i++) nb[i] = (char)n[i]; nb[i] = 0;
-    uint8_t v[600]; uint32_t ty = 0, len = sizeof v; int e = w64_steam_regval((int)(kk - ST_KEY0), nb, &ty, v, &len); if (e) return e;
-    uint32_t need = ty == 1 ? 2 * len : len;            /* REG_SZ is given back in UTF-16 */
-    if (t) *t = ty; if (!s) return 0;
-    if (d && *s < need) { *s = need; return 234; }
-    if (d) { if (ty == 1) for (uint32_t j = 0; j < len; j++) ((uint16_t *)d)[j] = v[j]; else memcpy(d, v, len); }
-    *s = need; return 0;
-}
+/* the registry: w64/reg.c */
 K(GetFullPathNameA, uint32_t, const char *n, uint32_t c, char *b, char **fp) { char t[1100]; int k = w64_fullpath(n, t, 1100); if (!b || c <= (uint32_t)k) return k + 1; strcpy(b, t); if (fp) { char *r = strrchr(b, '\\'); *fp = r ? r + 1 : b; } return k; }
 K(LCMapStringW, int, uint32_t l, uint32_t f, const uint16_t *s, int n, uint16_t *o, int c) { if (n < 0) { n = 0; while (s[n]) n++; n++; } if (!c) return n; if (c < n) { err(122); return 0; } for (int i = 0; i < n && i < c; i++) o[i] = s[i] < 128 ? (f & 0x100 ? tolower(s[i]) : f & 0x200 ? toupper(s[i]) : s[i]) : s[i]; return n; }
 /* files: C:\daisy is the program's folder (W64_ROOT, default the current directory); handles are 0x100 + descriptor */
 static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_ROOT"); int k; if (!strncmp(w, "\\\\?\\", 4)) w += 4; if (!strncmp(w, "\\\\.\\", 4)) w += 4;
+    /* "<the game folder or the current folder>/C:/daisy/..." - a Mac folder with a Windows path joined on (the .NET class
+       library put the Mac current folder in front of "C:/daisy/x" it took for relative: Jenga's settings.json): the
+       Windows path from its drive on is what was meant */
+    if (w[0] == '/') { char cwd[1024]; const char *pre[2] = { r, getcwd(cwd, sizeof cwd) ? cwd : 0 };
+        for (int i = 0; i < 2; i++) { size_t m = pre[i] ? strlen(pre[i]) : 0;
+            if (m > 1 && !strncmp(w, pre[i], m) && w[m] == '/' && isalpha((unsigned char)w[m + 1]) && w[m + 2] == ':' && (w[m + 3] == '/' || w[m + 3] == '\\')) { w += m + 1; break; } } }
     /* the NUL device (Luanti opens io.input("NUL") unprotected: a failed open is an uncaught Lua error) */
     if (!strcasecmp(w, "NUL") || !strcasecmp(w, "NUL:")) { if (n < 10) { err(206); return 0; } strcpy(o, "/dev/null"); return 1; }
     if ((!strncasecmp(w, "C:\\daisy", 8) || !strncasecmp(w, "C:/daisy", 8)) && !w[8]) k = snprintf(o, n, "%s", r ? r : "."); else if (!strncasecmp(w, "C:\\daisy\\", 9) || !strncasecmp(w, "C:/daisy/", 9)) k = snprintf(o, n, "%s/%s", r ? r : ".", w + 9); else k = snprintf(o, n, "%s", w[0] && w[1] == ':' ? w + 2 : w); if (k < 0 || k >= n) { err(206); return 0; } for (char *q = o; *q; q++) if (*q == '\\') *q = '/'; return 1; }
 int w64_hpath(const char *w, char *o, int n) { return hpath(w, o, n); }
 static int wide(const uint16_t *w, char *o, int n) { if (!w || !w_KERNEL32_WideCharToMultiByte(65001, 0, w, -1, (uint8_t *)o, n, 0, 0)) { err(206); return 0; } return 1; }
-static void herr(void) { err(errno == ENOENT ? 2 : errno == EACCES ? 5 : errno == EEXIST ? 80 : errno == ENOTDIR ? 3 : 31); }
-static uint64_t cfile(const char *w, uint32_t acc, uint32_t disp) {
+/* the Mac's errno as the Win32 error the same failure gives on Windows (a program branches on these: 3 makes the
+   folder, 80 picks another name, 145 empties the folder first, 112 tells the user the disk is full) */
+static uint32_t w32err(int e) {
+    switch (e) {
+    case ENOENT: return 2; case ENOTDIR: return 3; case EMFILE: case ENFILE: return 4; case EACCES: case EPERM: case EISDIR: return 5;
+    case EBADF: return 6; case ENOMEM: return 8; case EXDEV: return 17; case EROFS: return 19; case EBUSY: case ETXTBSY: return 32;
+    case EAGAIN: return 33; case EEXIST: return 80; case EINVAL: return 87; case ENOSPC: case EDQUOT: return 112; case ENOTEMPTY: return 145;
+    case ENAMETOOLONG: return 206; case EPIPE: return 232; case ELOOP: return 1921; case EIO: return 1117; default: return 31; } }
+static void herr(void) { err(w32err(errno)); }
+/* the same, for a call on path p: a missing file whose folder is missing too is ERROR_PATH_NOT_FOUND (3), as on Windows */
+static void herrp(const char *p) { int e = errno; if (e == ENOENT && p) { char d[1024]; snprintf(d, sizeof d, "%s", p); char *s = strrchr(d, '/'); if (s && s != d) { *s = 0; struct stat st; if (stat(d, &st) || !S_ISDIR(st.st_mode)) { err(3); return; } } } err(w32err(e)); }
+/* share modes: Windows refuses an open that conflicts with another open handle of the same file (one opened for
+   writing without FILE_SHARE_WRITE, say): ERROR_SHARING_VIOLATION. A program uses it as its single-instance or
+   in-use check; without it two writers wrote over each other's data. Kept per handle: the file's identity, what the
+   handle does (1 read, 2 write, 4 delete) and what it lets others do (FILE_SHARE_READ 1, WRITE 2, DELETE 4). */
+static struct { dev_t dev; ino_t ino; uint8_t does, lets, on; } g_share[0x10000 - 0x100]; static pthread_mutex_t g_shm = PTHREAD_MUTEX_INITIALIZER;
+static int share_open(int fd, uint32_t acc, uint32_t sh) {
+    struct stat st; if (fstat(fd, &st) || !S_ISREG(st.st_mode) || fd >= 0x10000 - 0x100) return 1;
+    uint8_t does = ((acc & 0x80000001u) || (acc & 0x10000000) ? 1 : 0) | ((acc & 0x40000006u) || (acc & 0x10000000) ? 2 : 0) | (acc & 0x10000 ? 4 : 0), lets = sh & 7;
+    pthread_mutex_lock(&g_shm);
+    for (int i = 0; i < 0x10000 - 0x100; i++) if (g_share[i].on && i != fd && g_share[i].dev == st.st_dev && g_share[i].ino == st.st_ino)
+        if ((does & ~g_share[i].lets & 7) || (g_share[i].does & ~lets & 7)) { pthread_mutex_unlock(&g_shm); return 0; }
+    g_share[fd].dev = st.st_dev; g_share[fd].ino = st.st_ino; g_share[fd].does = does; g_share[fd].lets = lets; g_share[fd].on = 1;
+    pthread_mutex_unlock(&g_shm); return 1; }
+static void share_close(int fd) { if (fd >= 0 && fd < 0x10000 - 0x100) { pthread_mutex_lock(&g_shm); g_share[fd].on = 0; pthread_mutex_unlock(&g_shm); } }
+static uint64_t cfile(const char *w, uint32_t acc, uint32_t disp, uint32_t sh) {
     if (!strncasecmp(w, "\\\\.\\pipe\\", 9) || !strncasecmp(w, "//./pipe/", 9)) return pipe_open(w + 9);
     char p[1024]; if (!hpath(w, p, 1024)) return ~0ull; int fl = (acc & 0x40000000) || (acc & 2) ? ((acc & 0x80000000) || (acc & 1) ? O_RDWR : O_WRONLY) : O_RDONLY;
     if (acc & 0x10000000) fl = O_RDWR;
+    /* FILE_APPEND_DATA without FILE_WRITE_DATA: every write goes to the end (a log opened for appending only was
+       opened read-only and its writes failed) */
+    if ((acc & 4) && !(acc & 2) && !(acc & 0x50000000)) fl = ((acc & 0x80000001u) ? O_RDWR : O_WRONLY) | O_APPEND;
     int had = access(p, F_OK) == 0; if (disp == 1) fl |= O_CREAT | O_EXCL; else if (disp == 2) fl |= O_CREAT | O_TRUNC; else if (disp == 4) fl |= O_CREAT; else if (disp == 5) fl |= O_TRUNC;
-    int d = open(p, fl, 0644); if (d < 0) { herr(); return ~0ull; } err(had && (disp == 2 || disp == 4) ? 183 : 0); return 0x100 + d; }
-K(CreateFileA, uint64_t, const char *n, uint32_t acc, uint32_t sh, void *sa, uint32_t disp, uint32_t fl, void *t) { return cfile(n, acc, disp); }
-K(CreateFileW, uint64_t, const uint16_t *n, uint32_t acc, uint32_t sh, void *sa, uint32_t disp, uint32_t fl, void *t) { char b[1024]; if (!wide(n, b, 1024)) return ~0ull; uint64_t h = cfile(b, acc, disp);
+    int d = open(p, fl, 0644); if (d < 0) { herrp(p); return ~0ull; }
+    if (!share_open(d, acc, sh)) { close(d); err(32); return ~0ull; }
+    err(had && (disp == 2 || disp == 4) ? 183 : 0); return 0x100 + d; }
+K(CreateFileA, uint64_t, const char *n, uint32_t acc, uint32_t sh, void *sa, uint32_t disp, uint32_t fl, void *t) { return cfile(n, acc, disp, sh); }
+K(CreateFileW, uint64_t, const uint16_t *n, uint32_t acc, uint32_t sh, void *sa, uint32_t disp, uint32_t fl, void *t) { char b[1024]; if (!wide(n, b, 1024)) return ~0ull; uint64_t h = cfile(b, acc, disp, sh);
     if (h != ~0ull && (fl & 0x04000000) && h < 0x10000) { char p[1024]; if (hpath(b, p, 1024)) { free(g_doc[h - 0x100]); g_doc[h - 0x100] = strdup(p); } }
     return h; }
 #define FD(h) ((int)(h) - 0x100)
-K(ReadFile, int, uint64_t h, void *b, uint32_t n, uint32_t *got, uint64_t *ov) { if (ov && h >= 0x100 && h < 0x10000 && pipe_is(FD(h))) return pipe_rw(FD(h), b, n, got, ov, 0); ssize_t r = ov ? pread(FD(h), b, n, ov[2]) : read(FD(h), b, n); if (got) *got = r < 0 ? 0 : (uint32_t)r; if (r < 0) { herr(); return 0; } if (ov) { ov[0] = 0; ov[1] = r; if (!r && n) { err(38); return 0; } } return 1; }
-K(WriteFile, int, uint64_t h, const void *b, uint32_t n, uint32_t *got, uint64_t *ov) { if (ov && h >= 0x100 && h < 0x10000 && pipe_is(FD(h))) return pipe_rw(FD(h), (void *)b, n, got, ov, 1); ssize_t r = ov ? pwrite(FD(h), b, n, ov[2]) : write(FD(h), b, n); if (got) *got = r < 0 ? 0 : (uint32_t)r; if (r < 0) { herr(); return 0; } return 1; }
+/* an overlapped read or write of a file is done at once (a local file is never slow enough to matter); as on Windows
+   it then sets the OVERLAPPED's event and, for a handle tied to a completion port, queues its completion there
+   (w64_io_done). Before, the event was never set: a program waiting on it waited forever. */
+int w64_io_done(uint64_t h, uint64_t *ov, uint32_t n, uint32_t status);
+K(ReadFile, int, uint64_t h, void *b, uint32_t n, uint32_t *got, uint64_t *ov) { if (ov && h >= 0x100 && h < 0x10000 && pipe_is(FD(h))) return pipe_rw(FD(h), b, n, got, ov, 0); ssize_t r = ov ? pread(FD(h), b, n, ov[2]) : read(FD(h), b, n); if (got) *got = r < 0 ? 0 : (uint32_t)r; if (r < 0) { herr(); return 0; } if (ov) { if (!r && n) { ov[0] = 38; ov[1] = 0; err(38); return 0; } return w64_io_done(h, ov, (uint32_t)r, 0); } return 1; }
+K(WriteFile, int, uint64_t h, const void *b, uint32_t n, uint32_t *got, uint64_t *ov) { if (ov && h >= 0x100 && h < 0x10000 && pipe_is(FD(h))) return pipe_rw(FD(h), (void *)b, n, got, ov, 1); ssize_t r = ov ? pwrite(FD(h), b, n, ov[2]) : write(FD(h), b, n); if (got) *got = r < 0 ? 0 : (uint32_t)r; if (r < 0) { herr(); return 0; } if (ov) return w64_io_done(h, ov, (uint32_t)r, 0); return 1; }
 K(GetFileSizeEx, int, uint64_t h, int64_t *o) { struct stat s; if (fstat(FD(h), &s)) { herr(); return 0; } *o = s.st_size; return 1; }
 K(GetFileSize, uint32_t, uint64_t h, uint32_t *hi) { struct stat s; if (fstat(FD(h), &s)) { herr(); return ~0u; } if (hi) *hi = (uint32_t)(s.st_size >> 32); err(0); return (uint32_t)s.st_size; }
 K(SetFilePointer, uint32_t, uint64_t h, int32_t lo, int32_t *hi, uint32_t m) { int64_t o = hi ? (int64_t)*hi << 32 | (uint32_t)lo : lo; off_t r = lseek(FD(h), o, m); if (r < 0) { err(131); return ~0u; } if (hi) *hi = (int32_t)(r >> 32); err(0); return (uint32_t)r; }
@@ -257,7 +322,7 @@ K(MapViewOfFileEx, void *, mapobj *o, uint32_t acc, uint32_t hi, uint32_t lo, ui
 K(UnmapViewOfFile, int, void *p) { int ok = 0; pthread_mutex_lock(&g_mvm); for (int i = 0; i < 1024; i++) if (g_mv[i].p == p) { munmap(p, g_mv[i].n); g_mv[i].p = 0; ok = 1; break; } pthread_mutex_unlock(&g_mvm); return ok; }
 K(FlushViewOfFile, int, void *p, uint64_t n) { return !msync(p, n, MS_SYNC); }
 /* events, semaphores, mutexes and waiting on any mix of them: one lock, one condition */
-typedef struct { int kind, manual, sig, max; pthread_t owner; int depth; } sobj;
+typedef struct sobj { int kind, manual, sig, max; pthread_t owner; int depth, abandoned; struct sobj *nextm; } sobj;
 /* named objects: one name is one object inside this program; the second creation says ERROR_ALREADY_EXISTS */
 static struct { char n[260]; int kind, refs; uint64_t h; } g_nm[256]; static pthread_mutex_t g_nmm = PTHREAD_MUTEX_INITIALIZER;
 static const char *nmkey(const void *n, int wide, char *b) { if (!n) return 0; int i = 0; if (wide) for (const uint16_t *s = n; s[i] && i < 259; i++) b[i] = (char)(s[i] > 126 ? '?' : s[i]); else for (const char *s = n; s[i] && i < 259; i++) b[i] = s[i]; b[i] = 0; if (!strncmp(b, "Local\\", 6)) return b + 6; if (!strncmp(b, "Global\\", 7)) return b + 7; return i ? b : 0; }
@@ -269,13 +334,18 @@ static pthread_mutex_t g_sm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g
 #define EV 10
 static uint64_t mkev(int man, int init) { sobj *o = calloc(1, sizeof *o); o->kind = EV; o->manual = man; o->sig = init; err(0); return (uint64_t)o; }
 static int known(void *h) { uint64_t v = (uint64_t)h; return v > 0x10000 && v != ~0ull; }
-static int tryw(void *h) { sobj *s = h; if (s->kind == 1) return ((obj *)h)->done; if (s->kind == EV) { if (!s->sig) return 0; if (!s->manual) s->sig = 0; return 1; } if (s->kind == EV + 1) { if (!s->sig) return 0; s->sig--; return 1; } if (s->kind == EV + 2) { if (s->depth && !pthread_equal(s->owner, pthread_self())) return 0; s->owner = pthread_self(); s->depth++; return 1; } return 0; }
+static int tryw(void *h) { sobj *s = h; if (s->kind == 1) return ((obj *)h)->done; if (s->kind == EV) { if (!s->sig) return 0; if (!s->manual) s->sig = 0; return 1; } if (s->kind == EV + 1) { if (!s->sig) return 0; s->sig--; return 1; } if (s->kind == EV + 2) { if (s->depth && !pthread_equal(s->owner, pthread_self())) return 0; s->owner = pthread_self(); s->depth++; if (s->abandoned) { s->abandoned = 0; return 2; } return 1; } return 0; }
 static int peekw(void *h) { sobj *s = h; if (s->kind == 1) return ((obj *)h)->done; if (s->kind == EV + 2) return !s->depth || pthread_equal(s->owner, pthread_self()); return s->sig > 0; }
 static uint32_t waitn(uint32_t n, void **h, int all, uint32_t ms) {
     for (uint32_t i = 0; i < n; i++) if (!known(h[i])) { err(6); return ~0u; }
     uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; pthread_mutex_lock(&g_sm);
-    for (;;) { if (all) { uint32_t i = 0; while (i < n && peekw(h[i])) i++; if (i == n) { for (i = 0; i < n; i++) tryw(h[i]); pthread_mutex_unlock(&g_sm); return 0; } } else for (uint32_t i = 0; i < n; i++) if (tryw(h[i])) { pthread_mutex_unlock(&g_sm); return i; }
-        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { pthread_mutex_unlock(&g_sm); return 258; } uint64_t d = end - now; if (d > 100000000) d = 100000000; struct timespec ts = {0, (long)d}; pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts); } }
+    /* the Mac main thread also runs its run loop while it waits (2 ms at a time): a program thread asking Cocoa for
+       something (dispatch_sync to the main queue) while the main thread waits on that thread would otherwise wait
+       forever. A mutex whose owner ended without releasing it is WAIT_ABANDONED (0x80 + index) for its next owner. */
+    int main_ = pthread_main_np() == 1;
+    for (;;) { if (all) { uint32_t i = 0; while (i < n && peekw(h[i])) i++; if (i == n) { int ab = 0; for (i = 0; i < n; i++) ab |= tryw(h[i]) == 2; pthread_mutex_unlock(&g_sm); return ab ? 0x80 : 0; } } else for (uint32_t i = 0; i < n; i++) { int t = tryw(h[i]); if (t) { pthread_mutex_unlock(&g_sm); return t == 2 ? 0x80 + i : i; } }
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { pthread_mutex_unlock(&g_sm); return 258; } uint64_t d = end - now; if (d > 100000000) d = 100000000; if (main_ && d > 2000000) d = 2000000; struct timespec ts = {0, (long)d}; pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts);
+        if (main_) { int w64_main_service(void); pthread_mutex_unlock(&g_sm); w64_main_service(); pthread_mutex_lock(&g_sm); } } }
 void w64_wake(void) { pthread_mutex_lock(&g_sm); pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); }
 uint32_t w64_wait1(void *h, uint32_t ms) { return waitn(1, &h, 0, ms); }
 K(WaitForMultipleObjects, uint32_t, uint32_t n, void **h, int all, uint32_t ms) { return waitn(n, h, all, ms); }
@@ -315,7 +385,8 @@ static int pipe_try(const struct sockaddr_un *a) {
     uid_t u; gid_t g; if (getpeereid(t, &u, &g) || u != getuid()) { close(t); return -1; }   /* only our own user serves a pipe */
     return t;
 }
-static void pipe_ev(uint64_t *ov) { if (ov[3]) w_KERNEL32_SetEvent((sobj *)ov[3]); }
+void w64_io_signal(uint64_t h, uint64_t *ov);
+static void pipe_ev(int fd, uint64_t *ov) { w64_io_signal((uint64_t)fd + 0x100, ov); }
 static uint64_t pipe_open(const char *nm) {
     struct sockaddr_un a; char key[24]; pipe_addr(nm, &a, key);
     int s = pipe_try(&a); if (s < 0) { err(2); return ~0ull; }        /* FILE_NOT_FOUND: no server, the caller becomes it */
@@ -377,14 +448,14 @@ static void *pipe_accept_th(void *v) {
     while (!pipe_wait(j->lfd, j->ph, j->gen)) { c = accept(j->lfd, 0, 0); if (c >= 0 || (errno != EINTR && errno != EAGAIN && errno != ECONNABORTED)) break; }
     if (c >= 0 && pipe_attach(j->ph, j->gen, c)) { j->ov[1] = 0; __atomic_store_n(&j->ov[0], 0, __ATOMIC_RELEASE); }
     else __atomic_store_n(&j->ov[0], 995, __ATOMIC_RELEASE);          /* OPERATION_ABORTED */
-    pipe_ev(j->ov); free(j); return 0;
+    pipe_ev(j->ph, j->ov); free(j); return 0;
 }
 static void *pipe_read_th(void *v) {
     pipejob *j = v; ssize_t r = -1;
     if (!pipe_wait(j->ph, j->ph, j->gen)) while ((r = recv(j->ph, j->b, j->n, 0)) < 0 && errno == EINTR) {}
-    else { __atomic_store_n(&j->ov[0], 995, __ATOMIC_RELEASE); pipe_ev(j->ov); free(j); return 0; }
+    else { __atomic_store_n(&j->ov[0], 995, __ATOMIC_RELEASE); pipe_ev(j->ph, j->ov); free(j); return 0; }
     j->ov[1] = r > 0 ? (uint64_t)r : 0; __atomic_store_n(&j->ov[0], r > 0 ? 0 : 109, __ATOMIC_RELEASE);   /* BROKEN_PIPE */
-    pipe_ev(j->ov); free(j); return 0;
+    pipe_ev(j->ph, j->ov); free(j); return 0;
 }
 static int pipe_spawn(void *(*f)(void *), pipejob *j) {
     pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
@@ -406,11 +477,11 @@ static int pipe_rw(int fd, void *b, uint32_t n, uint32_t *got, uint64_t *ov, int
     if (got) *got = 0;
     if (g_pp[fd].on == 1 && !wr) { struct stat st; if (!fstat(fd, &st) && !S_ISSOCK(st.st_mode)) { err(536); return 0; } }   /* PIPE_LISTENING */
     if (wr) {
-        size_t d = 0; while (d < n) { ssize_t r = send(fd, (char *)b + d, n - d, 0); if (r < 0) { if (errno == EINTR) continue; err(errno == EPIPE ? 232 : 109); ov[0] = 232; pipe_ev(ov); return 0; } d += (size_t)r; }
-        if (got) *got = n; ov[1] = n; ov[0] = 0; pipe_ev(ov); return 1;
+        size_t d = 0; while (d < n) { ssize_t r = send(fd, (char *)b + d, n - d, 0); if (r < 0) { if (errno == EINTR) continue; err(errno == EPIPE ? 232 : 109); ov[0] = 232; pipe_ev(fd, ov); return 0; } d += (size_t)r; }
+        if (got) *got = n; ov[1] = n; ov[0] = 0; pipe_ev(fd, ov); return 1;
     }
     ssize_t r = recv(fd, b, n, MSG_DONTWAIT);
-    if (r > 0) { if (got) *got = (uint32_t)r; ov[1] = (uint64_t)r; ov[0] = 0; pipe_ev(ov); return 1; }
+    if (r > 0) { if (got) *got = (uint32_t)r; ov[1] = (uint64_t)r; ov[0] = 0; pipe_ev(fd, ov); return 1; }
     if (r == 0) { ov[1] = 0; ov[0] = 109; err(109); return 0; }
     if (errno != EAGAIN && errno != EWOULDBLOCK) { ov[0] = 109; err(109); return 0; }
     pipejob *j = calloc(1, sizeof *j); j->ph = fd; j->gen = g_pp[fd].gen; j->b = b; j->n = n; j->ov = ov;
@@ -425,13 +496,17 @@ K(WaitNamedPipeW, int, const uint16_t *n, uint32_t to) {
 }
 K(WaitNamedPipeA, int, const char *n, uint32_t to) { uint16_t w[512]; int i = 0; for (; n && n[i] && i < 511; i++) w[i] = (uint8_t)n[i]; w[i] = 0; return w_KERNEL32_WaitNamedPipeW(w, to); }
 /* a cancel ends every pending connect or read on the handle (they see the generation change within 100 ms) */
-K(CancelIoEx, int, uint64_t h, void *ov) { int fd = (int)h - 0x100; if (h < 0x100 || h >= 0x10000 || !pipe_is(fd)) { err(1168); return 0; } pthread_mutex_lock(&g_ppm); g_pp[fd].gen++; pthread_mutex_unlock(&g_ppm); return 1; }
+int w64_net_cancel(uint64_t h, void *ov);   /* net.c: a socket's pending overlapped operations */
+K(CancelIoEx, int, uint64_t h, void *ov) { int fd = (int)h - 0x100; if (h >= 0x100 && h < 0x10000 && !pipe_is(fd) && w64_net_cancel(h, ov)) return 1; if (h < 0x100 || h >= 0x10000 || !pipe_is(fd)) { err(1168); return 0; } pthread_mutex_lock(&g_ppm); g_pp[fd].gen++; pthread_mutex_unlock(&g_ppm); return 1; }
 K(CancelIo, int, uint64_t h) { return w_KERNEL32_CancelIoEx(h, 0); }
 static uint64_t mksem(int i, int m) { sobj *o = calloc(1, sizeof *o); o->kind = EV + 1; o->sig = i; o->max = m; err(0); return (uint64_t)o; }
 K(CreateSemaphoreA, uint64_t, void *s, int i, int m, const void *n) { return named(2, n, 0, ^{ return mksem(i, m); }); }
 K(CreateSemaphoreW, uint64_t, void *s, int i, int m, const void *n) { return named(2, n, 1, ^{ return mksem(i, m); }); }
 K(ReleaseSemaphore, int, sobj *o, int n, int32_t *p) { pthread_mutex_lock(&g_sm); int ok = o->sig + n <= o->max; if (p) *p = o->sig; if (ok) { o->sig += n; pthread_cond_broadcast(&g_sc); } pthread_mutex_unlock(&g_sm); if (!ok) err(298); return ok; }
-static uint64_t mkmtx(int own) { sobj *o = calloc(1, sizeof *o); o->kind = EV + 2; if (own) { o->owner = pthread_self(); o->depth = 1; } err(0); return (uint64_t)o; }
+static sobj *g_mtxs;   /* every mutex, for the ones a thread leaves behind when it ends */
+static uint64_t mkmtx(int own) { sobj *o = calloc(1, sizeof *o); o->kind = EV + 2; if (own) { o->owner = pthread_self(); o->depth = 1; } pthread_mutex_lock(&g_sm); o->nextm = g_mtxs; g_mtxs = o; pthread_mutex_unlock(&g_sm); err(0); return (uint64_t)o; }
+/* a thread that ends owning mutexes abandons them: each is free again and says so to its next owner */
+static void mutex_abandon(void) { pthread_t me = pthread_self(); int any = 0; pthread_mutex_lock(&g_sm); for (sobj *o = g_mtxs; o; o = o->nextm) if (o->depth && pthread_equal(o->owner, me)) { o->depth = 0; o->abandoned = 1; any = 1; } if (any) pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); }
 K(CreateMutexA, uint64_t, void *s, int own, const void *n) { return named(3, n, 0, ^{ return mkmtx(own); }); }
 K(CreateMutexW, uint64_t, void *s, int own, const void *n) { return named(3, n, 1, ^{ return mkmtx(own); }); }
 K(ReleaseMutex, int, sobj *o) { pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
@@ -451,24 +526,49 @@ K(GetModuleHandleExW, int, uint32_t f, const void *n, void **o) { const w64_mod 
 
 /* ---- second group for whole games */
 int w64_wide(const uint16_t *w, char *o, int n) { return wide(w, o, n); }
-static uint32_t attrs(const char *p) { struct stat s; if (stat(p, &s)) { herr(); return ~0u; } return S_ISDIR(s.st_mode) ? 0x10 : 0x80; }
+/* FILE_ATTRIBUTE_READONLY (1) is a file nobody may write (no write bit); HIDDEN (2) the Mac's own hidden flag;
+   DIRECTORY 0x10; NORMAL 0x80 only when nothing else is set, as on Windows */
+static uint32_t sattr(const struct stat *s) { uint32_t a = (S_ISDIR(s->st_mode) ? 0x10 : 0) | (!(s->st_mode & 0222) ? 1 : 0) | (s->st_flags & UF_HIDDEN ? 2 : 0); return a ? a : 0x80; }
+static uint32_t attrs(const char *p) { struct stat s; if (stat(p, &s)) { herrp(p); return ~0u; } return sattr(&s); }
 K(GetFileAttributesW, uint32_t, const uint16_t *n) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath(b, p, 1024) ? attrs(p) : ~0u; }
 K(GetFileAttributesA, uint32_t, const char *n) { char p[1024]; return hpath(n, p, 1024) ? attrs(p) : ~0u; }
 static uint64_t ft(time_t t) { return t * 10000000ull + 116444736000000000ull; }
-K(GetFileAttributesExW, int, const uint16_t *n, int l, uint8_t *o) { char b[1024], p[1024]; struct stat s; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) return 0; if (stat(p, &s)) { herr(); return 0; } uint32_t a = S_ISDIR(s.st_mode) ? 0x10 : 0x80, hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); return 1; }
+K(GetFileAttributesExW, int, const uint16_t *n, int l, uint8_t *o) { char b[1024], p[1024]; struct stat s; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: GetFileAttributesExW(%s) bad path\n", n ? b : "(null)"); return 0; } if (stat(p, &s)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: GetFileAttributesExW(%s) -> %s: %s\n", b, p, strerror(errno)); herr(); return 0; } uint32_t a = sattr(&s), hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); return 1; }
 static int mkd(const char *p) { if (mkdir(p, 0755)) { if (errno == EEXIST) err(183); else herr(); return 0; } return 1; }
 K(CreateDirectoryA, int, const char *n, void *s) { char p[1024]; return hpath(n, p, 1024) && mkd(p); }
 K(CreateDirectoryW, int, const uint16_t *n, void *s) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath(b, p, 1024) && mkd(p); }
-K(RemoveDirectoryA, int, const char *n) { char p[1024]; return hpath(n, p, 1024) && !rmdir(p); }
-K(RemoveDirectoryW, int, const uint16_t *n) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath(b, p, 1024) && !rmdir(p); }
+static int rmd(const char *p) { if (rmdir(p)) { herrp(p); return 0; } return 1; }   /* a folder with files in it: 145, as on Windows */
+K(RemoveDirectoryA, int, const char *n) { char p[1024]; return hpath(n, p, 1024) && rmd(p); }
+K(RemoveDirectoryW, int, const uint16_t *n) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath(b, p, 1024) && rmd(p); }
 K(DeleteFileA, int, const char *n) { char p[1024]; if (!hpath(n, p, 1024) || unlink(p)) { herr(); return 0; } return 1; }
-static int mv(const uint16_t *a, const uint16_t *b) { char x[1024], y[1024], p[1024], q[1024]; if (!wide(a, x, 1024) || !wide(b, y, 1024) || !hpath(x, p, 1024) || !hpath(y, q, 1024)) return 0; if (rename(p, q)) { herr(); return 0; } return 1; }
-K(MoveFileW, int, const uint16_t *a, const uint16_t *b) { return mv(a, b); }
-K(MoveFileExW, int, const uint16_t *a, const uint16_t *b, uint32_t f) { return mv(a, b); }
+/* MoveFile never replaces an existing file: without MOVEFILE_REPLACE_EXISTING (1) the move fails with
+   ERROR_ALREADY_EXISTS (183), atomically (renamex_np RENAME_EXCL), as Windows does. rename(2) replaced it, so a
+   program's "save to a temporary name, then move over" or "move unless it is there" lost the file it meant to keep.
+   MOVEFILE_COPY_ALLOWED (2) copies and deletes across volumes; MOVEFILE_WRITE_THROUGH (8) syncs the copy; a move
+   only at the next restart (4) needs an administrator on Windows and is refused (5). Renaming a file to itself in
+   another case is a rename. */
 #include <copyfile.h>
-K(CopyFileW, int, const uint16_t *a, const uint16_t *b, int f) { char x[1024], y[1024], p[1024], q[1024]; if (!wide(a, x, 1024) || !wide(b, y, 1024) || !hpath(x, p, 1024) || !hpath(y, q, 1024)) return 0; if ((f && access(q, F_OK) == 0) || copyfile(p, q, 0, COPYFILE_DATA)) { herr(); return 0; } return 1; }
+static int mv(const uint16_t *a, const uint16_t *b, uint32_t f) { char x[1024], y[1024], p[1024], q[1024];
+    if (f & 4) { err(5); return 0; }
+    if (!b || !b[0]) { err(87); return 0; }
+    if (!wide(a, x, 1024) || !wide(b, y, 1024) || !hpath(x, p, 1024) || !hpath(y, q, 1024)) return 0;
+    struct stat s1, s2; int same = !stat(p, &s1) && !stat(q, &s2) && s1.st_dev == s2.st_dev && s1.st_ino == s2.st_ino;
+    int r = (f & 1) || same ? rename(p, q) : renamex_np(p, q, RENAME_EXCL);
+    if (r && errno == EEXIST && !(f & 1)) { err(183); return 0; }
+    if (r && errno == EXDEV && (f & 2)) {
+        struct stat st; if (!stat(p, &st) && S_ISDIR(st.st_mode)) { err(17); return 0; }   /* folders do not move across volumes on Windows either */
+        if (!(f & 1) && !access(q, F_OK)) { err(183); return 0; }
+        if (copyfile(p, q, 0, COPYFILE_ALL)) { herrp(q); unlink(q); return 0; }
+        if (f & 8) { int d = open(q, O_RDONLY); if (d >= 0) { fsync(d); close(d); } }
+        if (unlink(p)) { herrp(p); return 0; } return 1; }
+    if (r) { herrp(errno == ENOENT && access(p, F_OK) ? p : q); return 0; }
+    return 1; }
+K(MoveFileW, int, const uint16_t *a, const uint16_t *b) { return mv(a, b, 2); }
+K(MoveFileExW, int, const uint16_t *a, const uint16_t *b, uint32_t f) { return mv(a, b, f); }
+K(CopyFileW, int, const uint16_t *a, const uint16_t *b, int f) { char x[1024], y[1024], p[1024], q[1024]; if (!wide(a, x, 1024) || !wide(b, y, 1024) || !hpath(x, p, 1024) || !hpath(y, q, 1024)) return 0; if (f && access(q, F_OK) == 0) { err(80); return 0; } if (copyfile(p, q, 0, COPYFILE_DATA)) { herrp(access(p, F_OK) ? p : q); return 0; } return 1; }
 K(SetEndOfFile, int, uint64_t h) { off_t o = lseek(FD(h), 0, SEEK_CUR); return o >= 0 && !ftruncate(FD(h), o); }
-K(FlushFileBuffers, int, uint64_t h) { return 1; }
+/* the file's data to the disk (a program that flushes before it reports a save as done, or before a rename) */
+K(FlushFileBuffers, int, uint64_t h) { if (h < 0x103 || h >= 0x10000) return 1; if (fsync(FD(h)) && errno != EINVAL && errno != ENOTSUP && errno != ENOTTY) { herr(); return 0; } return 1; }
 K(GetStdHandle, uint64_t, uint32_t n) { return 0x100 + (n == 0xfffffff6u ? 0 : n == 0xfffffff5u ? 1 : 2); }
 static void putwide(const uint16_t *w, uint32_t n) { for (uint32_t i = 0; i < n; i++) fputc(w[i] < 128 ? w[i] : '?', stderr); }
 K(WriteConsoleW, int, void *h, const uint16_t *s, uint32_t n, uint32_t *g, void *r) { putwide(s, n); if (g) *g = n; return 1; }
@@ -476,18 +576,29 @@ K(WriteConsoleA, int, void *h, const char *s, uint32_t n, uint32_t *g, void *r) 
 K(OutputDebugStringW, void, const uint16_t *s) { uint32_t n = 0; while (s[n]) n++; putwide(s, n); }
 K(AttachConsole, int, uint32_t p) { err(6); return 0; }
 /* find files in one folder with a * or ? pattern */
-#include <fnmatch.h>
 #include <dirent.h>
-typedef struct { int kind; DIR *d; char pat[256], dir[1024]; } fobj;
-static int fnext(fobj *f, uint8_t *o, int w) { struct dirent *e; while ((e = readdir(f->d))) { if (fnmatch(f->pat, e->d_name, FNM_CASEFOLD)) continue; char p[2048]; struct stat s; snprintf(p, 2048, "%s/%s", f->dir, e->d_name); if (stat(p, &s)) continue; memset(o, 0, w ? 592 : 320); uint32_t a = S_ISDIR(s.st_mode) ? 0x10 : 0x80, hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); if (w) w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)e->d_name, -1, (uint16_t *)(o + 44), 260); else strncpy((char *)o + 44, e->d_name, 259); return 1; } err(18); return 0; }
-static uint64_t ffirst(const char *n, uint8_t *o, int w) { char p[1024]; if (!hpath(n, p, 1024)) return ~0ull; fobj *f = calloc(1, sizeof *f); char *s = strrchr(p, '/'); snprintf(f->pat, 256, "%s", s ? s + 1 : p); if (s) { *s = 0; snprintf(f->dir, 1024, "%s", s == p ? "/" : p); } else strcpy(f->dir, ".");   /* "C:\*" is "/*": the directory is the root, not "" */ if (!strcmp(f->pat, "*.*")) strcpy(f->pat, "*"); f->d = opendir(f->dir); if (!f->d) { free(f); err(3); return ~0ull; } if (!fnext(f, o, w)) { closedir(f->d); free(f); err(2); return ~0ull; } return (uint64_t)f; }
+/* Windows wildcards are only * and ? (fnmatch also read [ ] as a set and a backslash as an escape: "Save [1].sav"
+   matched nothing); entries come back sorted by name, case-blind, as NTFS lists them (readdir's order is the disk's,
+   and programs that take the first match took a different file than on Windows) */
+typedef struct { int kind; DIR *d; char pat[256], dir[1024]; char **names; int n, at; } fobj;
+static int wmatch(const char *p, const char *s) {
+    const char *star = 0, *ss = 0;
+    while (*s) { if (*p == '?' || tolower((unsigned char)*p) == tolower((unsigned char)*s)) { p++; s++; } else if (*p == '*') { star = p++; ss = s; } else if (star) { p = star + 1; s = ++ss; } else return 0; }
+    while (*p == '*') p++;
+    /* "*." matches names with no extension, as on Windows */
+    if (*p == '.' && !p[1]) return 1;
+    return !*p; }
+static int ncmp(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
+static void flist(fobj *f) { struct dirent *e; int cap = 0; while ((e = readdir(f->d))) { if (!wmatch(f->pat, e->d_name)) continue; if (f->n == cap) { cap = cap ? cap * 2 : 64; f->names = realloc(f->names, sizeof *f->names * (size_t)cap); } f->names[f->n++] = strdup(e->d_name); } if (f->n) qsort(f->names, (size_t)f->n, sizeof *f->names, ncmp); }
+static int fnext(fobj *f, uint8_t *o, int w) { while (f->at < f->n) { const char *name = f->names[f->at++]; struct { const char *d_name; } ee = { name }, *e = &ee; char p[2048]; struct stat s; snprintf(p, 2048, "%s/%s", f->dir, e->d_name); if (stat(p, &s)) continue; memset(o, 0, w ? 592 : 320); uint32_t a = sattr(&s), hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); if (w) w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)e->d_name, -1, (uint16_t *)(o + 44), 260); else strncpy((char *)o + 44, e->d_name, 259); return 1; } err(18); return 0; }
+static uint64_t ffirst(const char *n, uint8_t *o, int w) { char p[1024]; if (!hpath(n, p, 1024)) return ~0ull; fobj *f = calloc(1, sizeof *f); char *s = strrchr(p, '/'); snprintf(f->pat, 256, "%s", s ? s + 1 : p); if (s) { *s = 0; snprintf(f->dir, 1024, "%s", s == p ? "/" : p); } else strcpy(f->dir, ".");   /* "C:\*" is "/*": the directory is the root, not "" */ if (!strcmp(f->pat, "*.*")) strcpy(f->pat, "*"); f->d = opendir(f->dir); if (!f->d) { free(f); err(3); return ~0ull; } flist(f); if (!fnext(f, o, w)) { for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); closedir(f->d); free(f); err(2); return ~0ull; } return (uint64_t)f; }
 K(FindFirstFileA, uint64_t, const char *n, uint8_t *o) { return ffirst(n, o, 0); }
 K(FindFirstFileW, uint64_t, const uint16_t *n, uint8_t *o) { char b[1024]; return wide(n, b, 1024) ? ffirst(b, o, 1) : ~0ull; }
 K(FindNextFileA, int, fobj *f, uint8_t *o) { return fnext(f, o, 0); }
 K(FindNextFileW, int, fobj *f, uint8_t *o) { return fnext(f, o, 1); }
-K(FindClose, int, fobj *f) { closedir(f->d); free(f); return 1; }
+K(FindClose, int, fobj *f) { for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); closedir(f->d); free(f); return 1; }
 K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16_t **fp) { char b[1024], t[1100]; if (!wide(n, b, 1024)) return 0; int k = w64_fullpath(b, t, 1100); if (!o || c <= (uint32_t)k) return k + 1; w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, c); if (fp) { uint16_t *r = o; for (uint16_t *q = o; *q; q++) if (*q == '\\') r = q + 1; *fp = r; } return k; }
-K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)"C:\\tmp\\", -1, o, n) - 1; }
+K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
 K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }
 extern int w64_argc; extern char **w64_argv; static uint16_t g_cmdw[4096]; static char g_cmda[4096];
 const char *w64_cmdline(void) { if (!g_cmda[0]) { int k = snprintf(g_cmda, 4096, "\"%s\\%s\"", w64_exedir(), w64_main ? w64_main->name : "app.exe"); for (int i = 1; i < w64_argc && k < 4000; i++) k += snprintf(g_cmda + k, 4096 - k, strchr(w64_argv[i], ' ') ? " \"%s\"" : " %s", w64_argv[i]); for (int i = 0; i <= k; i++) g_cmdw[i] = (uint8_t)g_cmda[i]; } return g_cmda; }
@@ -533,16 +644,88 @@ K(SetWaitableTimer, int, void *h, const int64_t *d, int p, void *f, void *a, int
 void w64_timer_close(void *h) { if ((uint64_t)h > 0x10000) { pthread_mutex_lock(&g_wtm); wtstop(h); pthread_mutex_unlock(&g_wtm); } }
 K(CancelWaitableTimer, int, void *h) { pthread_mutex_lock(&g_wtm); wtstop(h); pthread_mutex_unlock(&g_wtm); return 1; }
 K(SetWaitableTimerEx, int, void *h, const int64_t *d, int p, void *f, void *a, void *c, uint32_t tol) { return w_KERNEL32_SetWaitableTimer(h, d, p, f, a, 0); }
-K(CreateIoCompletionPort, uint64_t, uint64_t f, uint64_t p, uint64_t k, uint32_t n) { return p ? p : mkev(0, 0); }
-K(PostQueuedCompletionStatus, int, sobj *o, uint32_t n, uint64_t k, void *v) { return w_KERNEL32_SetEvent(o); }
+/* I/O completion ports. A port is an auto-reset event with a queue of completions behind it; a file, pipe or socket
+   handle is tied to a port and a key by CreateIoCompletionPort, and each overlapped operation on it that finishes
+   (w64_io_done: at once for files, from the socket thread in net.c for sockets, from the pipe threads) queues its
+   (bytes, key, OVERLAPPED) there and sets the OVERLAPPED's event. Before, tying a handle to a port did nothing: a
+   server waiting on its port for reads never saw one. An event handle with its low bit set asks for no completion,
+   as on Windows; FILE_SKIP_COMPLETION_PORT_ON_SUCCESS (SetFileCompletionNotificationModes) skips the queue for an
+   operation that finished at once (the caller had its answer from the call). */
+typedef struct { void *port; uint64_t key; uint8_t skip; } ioassoc;
+static ioassoc g_ioa[0x10000 - 0x100]; static pthread_mutex_t g_ioam = PTHREAD_MUTEX_INITIALIZER;
+typedef struct { void *port; uint32_t n; uint64_t k; void *ov; } cqe;
+static cqe *g_cq; static int g_ncq, g_cqcap; static pthread_mutex_t g_cqm = PTHREAD_MUTEX_INITIALIZER;
+static int cq_push(void *port, uint32_t n, uint64_t k, void *ov) {
+    pthread_mutex_lock(&g_cqm);
+    if (g_ncq == g_cqcap) { int nc = g_cqcap ? g_cqcap * 2 : 1024; cqe *q = realloc(g_cq, sizeof *q * (size_t)nc); if (!q) { pthread_mutex_unlock(&g_cqm); return 0; } g_cq = q; g_cqcap = nc; }
+    g_cq[g_ncq].port = port; g_cq[g_ncq].n = n; g_cq[g_ncq].k = k; g_cq[g_ncq].ov = ov; g_ncq++; pthread_mutex_unlock(&g_cqm);
+    w_KERNEL32_SetEvent(port); return 1; }
+void w64_iocp_forget(uint64_t h) { if (h >= 0x100 && h < 0x10000) { pthread_mutex_lock(&g_ioam); memset(&g_ioa[h - 0x100], 0, sizeof g_ioa[0]); pthread_mutex_unlock(&g_ioam); } }
+static ioassoc assoc_of(uint64_t h) { ioassoc a = {0}; if (h >= 0x100 && h < 0x10000) { pthread_mutex_lock(&g_ioam); a = g_ioa[h - 0x100]; pthread_mutex_unlock(&g_ioam); } return a; }
+/* an operation finished later (a pipe or socket thread): the OVERLAPPED is already filled in */
+void w64_io_signal(uint64_t h, uint64_t *ov) {
+    uint64_t ev = ov[3]; if (ev & ~1ull) w_KERNEL32_SetEvent((sobj *)(ev & ~1ull));
+    ioassoc a = assoc_of(h); if (a.port && !(ev & 1)) cq_push(a.port, (uint32_t)ov[1], a.key, ov); }
+/* an operation of handle h on OVERLAPPED ov finished now with n bytes and status (0 or a Win32 error): the answer the
+   call itself gives (1 = success) */
+int w64_io_done(uint64_t h, uint64_t *ov, uint32_t n, uint32_t status) {
+    ov[1] = n; __atomic_store_n(&ov[0], (uint64_t)status, __ATOMIC_RELEASE);
+    uint64_t ev = ov[3]; if (ev & ~1ull) w_KERNEL32_SetEvent((sobj *)(ev & ~1ull));
+    ioassoc a = assoc_of(h); if (a.port && !(ev & 1) && !(a.skip && !status)) cq_push(a.port, n, a.key, ov);
+    if (status) { err(status); return 0; } return 1; }
+K(CreateIoCompletionPort, uint64_t, uint64_t f, uint64_t p, uint64_t k, uint32_t n) {
+    uint64_t port = p ? p : mkev(0, 0); if (!port) { err(8); return 0; }
+    if (f != ~0ull) { if (f < 0x100 || f >= 0x10000) { err(87); return 0; } pthread_mutex_lock(&g_ioam); g_ioa[f - 0x100].port = (void *)port; g_ioa[f - 0x100].key = k; pthread_mutex_unlock(&g_ioam); }
+    err(0); return port; }
+K(SetFileCompletionNotificationModes, int, uint64_t h, uint8_t f) { if (h < 0x100 || h >= 0x10000) { err(6); return 0; } pthread_mutex_lock(&g_ioam); g_ioa[h - 0x100].skip = f & 1; pthread_mutex_unlock(&g_ioam); return 1; }
+K(PostQueuedCompletionStatus, int, sobj *o, uint32_t n, uint64_t k, void *v) { if (!cq_push(o, n, k, v)) { err(1450); return 0; } return 1; }
+/* the oldest completion for this port; one that failed comes back as FALSE with its OVERLAPPED and error, as on Windows */
+static int cq_take(void *o, uint32_t *n, uint64_t *k, void **ov) {
+    pthread_mutex_lock(&g_cqm); int got = -1, more = 0;
+    for (int i = 0; i < g_ncq; i++) if (g_cq[i].port == o) { if (got < 0) got = i; else { more = 1; break; } }
+    if (got < 0) { pthread_mutex_unlock(&g_cqm); return 0; }
+    cqe e = g_cq[got]; memmove(&g_cq[got], &g_cq[got + 1], sizeof g_cq[0] * (size_t)(g_ncq - got - 1)); g_ncq--; pthread_mutex_unlock(&g_cqm);
+    if (more) w_KERNEL32_SetEvent(o);
+    if (n) *n = e.n; if (k) *k = e.k; if (ov) *ov = e.ov;
+    uint64_t st = e.ov ? __atomic_load_n(&((uint64_t *)e.ov)[0], __ATOMIC_ACQUIRE) : 0;
+    return st && st != 0x103 ? -(int)st : 1; }
+K(GetQueuedCompletionStatus, int, void *o, uint32_t *n, uint64_t *k, void **ov, uint32_t ms) {
+    uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull;
+    for (;;) {
+        int r = cq_take(o, n, k, ov); if (r == 1) return 1; if (r < 0) { err((uint32_t)-r); return 0; }
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { if (ov) *ov = 0; err(258); return 0; }
+        uint64_t left = end == ~0ull ? ~0u : (end - now) / 1000000 + 1;
+        if (w64_wait1(o, left > 0xfffffffeull ? 0xfffffffeu : (uint32_t)left) == 258 && end != ~0ull && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end) { if (cq_take(o, n, k, ov) == 1) return 1; if (ov) *ov = 0; err(258); return 0; }
+    } }
+/* OVERLAPPED_ENTRY: lpCompletionKey, lpOverlapped, Internal, dwNumberOfBytesTransferred (32 bytes) */
+K(GetQueuedCompletionStatusEx, int, void *o, uint8_t *e, uint32_t cnt, uint32_t *got, uint32_t ms, int alert) {
+    if (!e || !cnt || !got) { err(87); return 0; } *got = 0; uint32_t n; uint64_t k; void *ov;
+    int r = w_KERNEL32_GetQueuedCompletionStatus(o, &n, &k, &ov, ms);
+    if (!r && !ov) return 0;
+    for (;;) { uint64_t in = ov ? ((uint64_t *)ov)[0] : 0; memcpy(e + 32 * *got, &k, 8); memcpy(e + 32 * *got + 8, &ov, 8); memcpy(e + 32 * *got + 16, &in, 8); memcpy(e + 32 * *got + 24, &n, 4); (*got)++;
+        if (*got == cnt) break; int q = cq_take(o, &n, &k, &ov); if (!q) break; }
+    return 1; }
+K(UnregisterWait, int, void *h) { return 1; }   /* RegisterWaitForSingleObject registers nothing (it fails), so nothing is waiting */
 K(CompareStringA, int, uint32_t l, uint32_t f, const char *a, int n, const char *b, int m) { int la = n < 0 ? (int)strlen(a) : n, lb = m < 0 ? (int)strlen(b) : m, k = la < lb ? la : lb, r = f & 1 ? strncasecmp(a, b, k) : strncmp(a, b, k); if (!r) r = la - lb; return r < 0 ? 1 : r > 0 ? 3 : 2; }
 
 /* ---- third group */
-static void *g_flsf[128]; static uint8_t g_flsu[128]; static __thread void *g_flsv[128];
-K(FlsAlloc, uint32_t, void *f) { for (int i = 0; i < 128; i++) if (!__sync_lock_test_and_set(&g_flsu[i], 1)) { g_flsf[i] = f; return i; } return ~0u; }
-K(FlsFree, int, uint32_t i) { if (i < 128) g_flsu[i] = 0; return i < 128; }
-K(FlsGetValue, void *, uint32_t i) { err(0); return i < 128 ? g_flsv[i] : 0; }
-K(FlsSetValue, int, uint32_t i, void *v) { if (i >= 128) return 0; g_flsv[i] = v; return 1; }
+/* fiber-local storage: per thread, in a block the thread block points to (FlsData, +0x17c8), so the values are still
+   there when the thread ends; each slot's callback then runs with its value, as on Windows (a C runtime frees its
+   per-thread data there; nothing ran before) */
+static void *g_flsf[128]; static uint8_t g_flsu[128];
+static void **flsv(int make) { void ***x = (void ***)(w64_teb() + 0x17c8); if (!*x && make) *x = calloc(128, sizeof(void *)); return *x; }
+K(FlsAlloc, uint32_t, void *f) { for (int i = 0; i < 128; i++) if (!__sync_lock_test_and_set(&g_flsu[i], 1)) { g_flsf[i] = f; return i; } err(1128); return ~0u; }
+K(FlsFree, int, uint32_t i) { if (i >= 128 || !g_flsu[i]) { err(87); return 0; } void **v = flsv(0); if (v && v[i] && g_flsf[i]) ((WINAPI64 void (*)(void *))A64_FN(g_flsf[i]))(v[i]); if (v) v[i] = 0; g_flsf[i] = 0; g_flsu[i] = 0; return 1; }
+K(FlsGetValue, void *, uint32_t i) { if (i >= 128) { err(87); return 0; } err(0); void **v = flsv(0); return v ? v[i] : 0; }
+K(FlsSetValue, int, uint32_t i, void *v) { if (i >= 128) { err(87); return 0; } void **b = flsv(1); if (!b) { err(8); return 0; } b[i] = v; return 1; }
+/* a thread is ending (w64/loader.c, its thread block's destructor): its fiber-local callbacks, then its mutexes */
+/* threads that ended lately, for a message sent or posted to one (user32: SendMessage gives up, PostThreadMessage fails) */
+static uint32_t g_deadt[256]; static unsigned g_deadn;
+int w64_tid_state(uint32_t tid) { int r = -1; pthread_mutex_lock(&g_thm);
+    for (int i = 0; i < 1024 && r < 0; i++) if (g_th[i] && g_th[i]->tid == tid) r = !g_th[i]->done;
+    for (int i = 0; i < 256 && r < 0; i++) if (g_deadt[i] && g_deadt[i] == tid) r = 0;
+    pthread_mutex_unlock(&g_thm); return r; }
+void w64_k32_thread_end(void) { uint32_t me = *(uint32_t *)(w64_teb() + 0x48); pthread_mutex_lock(&g_thm); g_deadt[g_deadn++ % 256] = me; pthread_mutex_unlock(&g_thm); void **v = flsv(0); if (v) { for (int i = 0; i < 128; i++) if (g_flsu[i] && g_flsf[i] && v[i]) { void *x = v[i]; v[i] = 0; ((WINAPI64 void (*)(void *))A64_FN(g_flsf[i]))(x); } free(v); *(void ***)(w64_teb() + 0x17c8) = 0; } mutex_abandon(); }
 K(GetACP, uint32_t, void) { return 65001; }
 K(GetOEMCP, uint32_t, void) { return 65001; }
 K(GetConsoleCP, uint32_t, void) { return 65001; }
@@ -564,7 +747,11 @@ K(SetCurrentDirectoryW, int, const uint16_t *p) { char b[1024], q[1024]; return 
 K(FindFirstFileExW, uint64_t, const uint16_t *n, int l, uint8_t *o, int s, void *f, uint32_t fl) { return w_KERNEL32_FindFirstFileW(n, o); }
 K(GetFileTime, int, uint64_t h, uint64_t *a, uint64_t *b, uint64_t *c) { struct stat s; if (fstat(FD(h), &s)) { herr(); return 0; } if (a) *a = ft(s.st_ctime); if (b) *b = ft(s.st_atime); if (c) *c = ft(s.st_mtime); return 1; }
 K(SetFileTime, int, uint64_t h, void *a, void *b, const uint64_t *c) { if (c) { struct timeval t[2]; t[0].tv_sec = t[1].tv_sec = (time_t)((*c - 116444736000000000ull) / 10000000); t[0].tv_usec = t[1].tv_usec = 0; futimes(FD(h), t); } return 1; }
-K(SetFileAttributesW, int, const uint16_t *n, uint32_t a) { return 1; }
+/* read-only: the write bits off (on, for the owner, when cleared); hidden: the Mac's hidden flag. A program that marks
+   its settings read-only, or clears the flag before it writes, gets what it asked for. */
+K(SetFileAttributesW, int, const uint16_t *n, uint32_t a) { char b[1024], p[1024]; struct stat s; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) return 0; if (stat(p, &s)) { herrp(p); return 0; }
+    mode_t m = a & 1 ? s.st_mode & ~0222 : s.st_mode | 0200; if ((m & 07777) != (s.st_mode & 07777) && chmod(p, m & 07777)) { herrp(p); return 0; }
+    uint32_t fl = a & 2 ? s.st_flags | UF_HIDDEN : s.st_flags & ~UF_HIDDEN; if (fl != s.st_flags && chflags(p, fl)) { herrp(p); return 0; } return 1; }
 /* Qt 6 renames (QSaveFile commit) and deletes (QFile::remove, QLockFile) through the handle. Answering 1 without doing it
    left Audacity's settings unwritten and its settings lock in place, so every later start waited on that lock forever. */
 K(SetFileInformationByHandle, int, uint64_t h, int c, void *p, uint32_t n) {
@@ -602,7 +789,7 @@ K(GetThreadPriority, int, void *t) { return 0; }
 #include <mach/mach.h>
 static obj *cur(void) { if (!g_self) { obj *o = calloc(1, sizeof *o); o->kind = 1; o->t = pthread_self(); pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0); g_self = o; reg(o); } return g_self; }
 static obj *tobj(obj *o) { return (uint64_t)o == (uint64_t)-2 ? cur() : (uint64_t)o > 0x10000 && (int64_t)o > 0 && o->kind == 1 ? o : 0; }
-K(ResumeThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { err(6); return ~0u; } pthread_mutex_lock(&o->m); int s = o->susp; if (s) { o->susp = 0; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); return 1; } pthread_mutex_unlock(&o->m); if (o->done) return ~0u; int p = o->nsusp; if (p) { o->nsusp--; thread_resume(pthread_mach_thread_np(o->t)); } return p; }
+K(ResumeThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: ResumeThread(%p): not a thread handle\n", (void *)h); err(6); return ~0u; } pthread_mutex_lock(&o->m); int s = o->susp; if (s) { o->susp = 0; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); return 1; } pthread_mutex_unlock(&o->m); if (o->done) return ~0u; int p = o->nsusp; if (p) { o->nsusp--; thread_resume(pthread_mach_thread_np(o->t)); } return p; }
 K(SuspendThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o || o->done) { err(6); return ~0u; } int p = o->nsusp; if (thread_suspend(pthread_mach_thread_np(o->t))) { err(5); return ~0u; } o->nsusp++; return p; }
 #ifdef __aarch64__
 /* another thread's registers are the program's register file on that thread, not reachable from here yet */
@@ -615,7 +802,14 @@ K(SetThreadContext, int, obj *h, const uint8_t *c) { obj *o = tobj(h); if (!o ||
     t.__rax = v[0]; t.__rcx = v[1]; t.__rdx = v[2]; t.__rbx = v[3]; t.__rsp = v[4]; t.__rbp = v[5]; t.__rsi = v[6]; t.__rdi = v[7]; t.__r8 = v[8]; t.__r9 = v[9]; t.__r10 = v[10]; t.__r11 = v[11]; t.__r12 = v[12]; t.__r13 = v[13]; t.__r14 = v[14]; t.__r15 = v[15]; t.__rip = v[16]; return !thread_set_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, n); }
 #endif
 K(OpenThread, void *, uint32_t a, int i, uint32_t t) { obj *r = 0; if (t == *(uint32_t *)(w64_teb() + 0x48)) return cur(); pthread_mutex_lock(&g_thm); for (int k = 0; k < 1024; k++) if (g_th[k] && !g_th[k]->done && g_th[k]->tid == t) r = g_th[k]; pthread_mutex_unlock(&g_thm); if (!r) err(87); return r; }
-K(DuplicateHandle, int, void *a, uint64_t h, void *b, uint64_t *o, uint32_t x, int i, uint32_t f) { if (h >= 0x100 && h < 0x10000) { int d = dup(FD(h)); if (d < 0) return 0; *o = 0x100 + d; } else if (h == (uint64_t)-2) *o = (uint64_t)cur(); else *o = h; return 1; }
+/* DUPLICATE_CLOSE_SOURCE (1): the source handle is closed, in every case (also when the copy fails, as on Windows).
+   An object handle is the object itself: a copy takes one more reference on its name, so closing one of the two
+   does not let the name go while the other is open, and a copy that closes its source keeps the count as it was. */
+static void nmref(uint64_t h) { pthread_mutex_lock(&g_nmm); for (int i = 0; i < 256; i++) if (g_nm[i].refs && g_nm[i].h == h) { g_nm[i].refs++; break; } pthread_mutex_unlock(&g_nmm); }
+K(DuplicateHandle, int, void *a, uint64_t h, void *b, uint64_t *o, uint32_t x, int i, uint32_t f) {
+    if (h >= 0x100 && h < 0x10000) { int d = dup(FD(h)); if (f & 1) w_KERNEL32_CloseHandle(h); if (d < 0) { herr(); return 0; } if (o) *o = 0x100 + d; return 1; }
+    if (h == (uint64_t)-2) { if (o) *o = (uint64_t)cur(); return 1; }
+    if (o) *o = h; if (!(f & 1) && h > 0x10000) nmref(h); return 1; }
 K(GetVersionExA, int, uint32_t *o) { o[1] = 10; o[2] = 0; o[3] = 19045; o[4] = 2; return 1; }
 K(GetVersionExW, int, uint32_t *o) { o[1] = 10; o[2] = 0; o[3] = 19045; o[4] = 2; return 1; }
 K(GetWindowsDirectoryW, uint32_t, uint16_t *o, uint32_t n) { const char *s = "C:\\Windows"; for (int i = 0; i < 11; i++) o[i] = s[i]; return 10; }
@@ -641,13 +835,31 @@ K(GetUserDefaultLocaleName, int, uint16_t *o, int n) { const char *s = "en-US"; 
 K(TryAcquireSRWLockExclusive, int, void **v) { return !pthread_rwlock_trywrlock(srw(v)); }
 K(TryAcquireSRWLockShared, int, void **v) { return !pthread_rwlock_tryrdlock(srw(v)); }
 /* a condition variable with a slim lock: bounded re-checks keep it simple; wake-ups may be spurious, as Windows allows */
-K(SleepConditionVariableSRW, int, void **v, void **l, uint32_t ms, uint32_t f) { pthread_rwlock_unlock(srw(l)); pthread_mutex_lock(&g_sm); uint32_t d = ms > 2 ? 2 : ms; struct timespec ts = {0, d * 1000000}; pthread_cond_timedwait_relative_np(cvp(v), &g_sm, &ts); pthread_mutex_unlock(&g_sm); if (f & 1) pthread_rwlock_rdlock(srw(l)); else pthread_rwlock_wrlock(srw(l)); return 1; }
+K(SleepConditionVariableSRW, int, void **v, void **l, uint32_t ms, uint32_t f) { cvobj *c = (cvobj *)cvp(v); int to = 0; pthread_mutex_lock(&g_cvm); uint64_t g = c->gen; pthread_rwlock_unlock(srw(l));
+    if (ms == ~0u) { while (c->gen == g) pthread_cond_wait(&c->c, &g_cvm); }
+    else { uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (c->gen == g) { uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { to = 1; break; } uint64_t d = end - now; struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)}; pthread_cond_timedwait_relative_np(&c->c, &g_cvm, &ts); } }
+    pthread_mutex_unlock(&g_cvm); if (f & 1) pthread_rwlock_rdlock(srw(l)); else pthread_rwlock_wrlock(srw(l)); if (to) { err(1460); return 0; } return 1; }
 K(WaitOnAddress, int, const void *a, const void *c, uint64_t n, uint32_t ms) { uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (!memcmp(a, c, n)) { if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > end) { err(1460); return 0; } pthread_mutex_lock(&g_sm); struct timespec ts = {0, 1000000}; pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts); pthread_mutex_unlock(&g_sm); } return 1; }
 K(WakeByAddressSingle, void, void *a) { w64_wake(); }
 K(WakeByAddressAll, void, void *a) { w64_wake(); }
-K(InitOnceExecuteOnce, int, void **o, WINAPI64 int (*f)(void *, void *, void **), void *p, void **c) { static pthread_mutex_t m = PTHREAD_RECURSIVE_MUTEX_INITIALIZER; pthread_mutex_lock(&m); int ok = 1; if (!*o) { void *x = 0; ok = f(o, p, &x); if (ok) *o = (void *)((uint64_t)x | 2); } if (c) *c = (void *)((uint64_t)*o & ~3ull); pthread_mutex_unlock(&m); return ok; }
-K(InitOnceBeginInitialize, int, void **o, uint32_t f, int *p, void **c) { *p = !*o; return 1; }
-K(InitOnceComplete, int, void **o, uint32_t f, void *c) { *o = (void *)2; return 1; }
+/* INIT_ONCE: 0 not begun, 1 being initialized by one thread (the others wait for it), context | 2 done. Each object
+   is its own: the callback runs with no lock held (one global lock deadlocked a callback that started a thread which
+   initialized another object), a failed initialization lets the next caller try, and the context comes back. */
+static pthread_mutex_t g_iom = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ioc = PTHREAD_COND_INITIALIZER;
+static void io_set(void **o, uint64_t v) { pthread_mutex_lock(&g_iom); __atomic_store_n((uint64_t *)o, v, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_ioc); pthread_mutex_unlock(&g_iom); }
+/* 1: done (*c the context); 0: this caller begins; -1: check only and not done */
+static int io_begin(void **o, int check, void **c) {
+    for (;;) { uint64_t v = __atomic_load_n((uint64_t *)o, __ATOMIC_ACQUIRE);
+        if (v & 2) { if (c) *c = (void *)(v & ~3ull); return 1; }
+        if (check) return -1;
+        if (!v) { uint64_t z = 0; if (__atomic_compare_exchange_n((uint64_t *)o, &z, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0; continue; }
+        pthread_mutex_lock(&g_iom); while (__atomic_load_n((uint64_t *)o, __ATOMIC_ACQUIRE) == 1) pthread_cond_wait(&g_ioc, &g_iom); pthread_mutex_unlock(&g_iom); } }
+K(InitOnceExecuteOnce, int, void **o, WINAPI64 int (*f)(void *, void *, void **), void *p, void **c) {
+    int b = io_begin(o, 0, c); if (b == 1) return 1;
+    void *x = 0; int ok = A64_FN(f)(o, p, &x); io_set(o, ok ? (((uint64_t)x & ~3ull) | 2) : 0);
+    if (ok && c) *c = (void *)((uint64_t)x & ~3ull); return ok; }
+K(InitOnceBeginInitialize, int, void **o, uint32_t f, int *p, void **c) { int b = io_begin(o, f & 1, c); if (b < 0) { err(31); return 0; } *p = b == 0; return 1; }
+K(InitOnceComplete, int, void **o, uint32_t f, void *c) { io_set(o, f & 4 ? 0 : (((uint64_t)c & ~3ull) | 2)); return 1; }
 K(CreateEventExW, uint64_t, void *s, const void *n, uint32_t f, uint32_t a) { return named(1, n, 1, ^{ return mkev(f & 1, f >> 1 & 1); }); }
 K(CreateEventExA, uint64_t, void *s, const void *n, uint32_t f, uint32_t a) { return named(1, n, 0, ^{ return mkev(f & 1, f >> 1 & 1); }); }
 K(CreateMutexExW, uint64_t, void *s, const void *n, uint32_t f, uint32_t a) { return named(3, n, 1, ^{ return mkmtx(f & 1); }); }
@@ -696,10 +908,19 @@ K(RtlNtStatusToDosError, uint32_t, uint32_t s) { return 31; }
 K(RtlGetVersion, uint32_t, uint32_t *o) { o[1] = 10; o[2] = 0; o[3] = 19045; return 0; }
 
 K(GetHandleInformation, int, void *h, uint32_t *f) { *f = 0; return 1; }
-K(LockFileEx, int, uint64_t h, uint32_t f, uint32_t r, uint32_t a, uint32_t b, void *o) { return 1; }
-K(UnlockFileEx, int, uint64_t h, uint32_t r, uint32_t a, uint32_t b, void *o) { return 1; }
-K(LockFile, int, uint64_t h, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return 1; }
-K(UnlockFile, int, uint64_t h, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return 1; }
+/* byte-range locks on the Mac's record locks: shared or exclusive (LOCKFILE_EXCLUSIVE_LOCK 2), waiting unless
+   LOCKFILE_FAIL_IMMEDIATELY (1); a range held elsewhere is ERROR_LOCK_VIOLATION (33). Another program (a second copy
+   of the same one) sees them; the Mac's locks are per process, so two handles of this one program do not exclude
+   each other, as they would on Windows. The overlapped form's offset is in the OVERLAPPED. */
+static int flock_(uint64_t h, int type, int wait, uint64_t off, uint64_t len) {
+    if (h < 0x100 || h >= 0x10000) { err(6); return 0; }
+    struct flock l = { .l_start = (off_t)off, .l_len = len >= (uint64_t)INT64_MAX - off ? 0 : (off_t)len, .l_type = (short)type, .l_whence = SEEK_SET };
+    int r; do r = fcntl(FD(h), wait ? F_SETLKW : F_SETLK, &l); while (r && errno == EINTR);
+    if (r) { err(errno == EACCES || errno == EAGAIN ? 33 : w32err(errno)); return 0; } return 1; }
+K(LockFileEx, int, uint64_t h, uint32_t f, uint32_t r, uint32_t a, uint32_t b, uint64_t *o) { int ok = flock_(h, f & 2 ? F_WRLCK : F_RDLCK, !(f & 1), o ? o[2] : 0, (uint64_t)b << 32 | a); if (ok && o) w64_io_done(h, o, 0, 0); return ok; }
+K(UnlockFileEx, int, uint64_t h, uint32_t r, uint32_t a, uint32_t b, uint64_t *o) { int ok = flock_(h, F_UNLCK, 0, o ? o[2] : 0, (uint64_t)b << 32 | a); if (!ok) err(158); return ok; }
+K(LockFile, int, uint64_t h, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return flock_(h, F_WRLCK, 0, (uint64_t)b << 32 | a, (uint64_t)d << 32 | c); }
+K(UnlockFile, int, uint64_t h, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { int ok = flock_(h, F_UNLCK, 0, (uint64_t)b << 32 | a, (uint64_t)d << 32 | c); if (!ok) err(158); return ok; }
 K(SetFileApisToOEM, void, void) {}
 K(AllocConsole, int, void) { return 0; }
 K(SetConsoleTitleW, int, void *t) { return 1; }
@@ -737,10 +958,7 @@ K(OpenProcess, void *, uint32_t a, int i, uint32_t p) { if (p == (uint32_t)getpi
 K(ReadConsoleW, int, void *h, uint16_t *o, uint32_t n, uint32_t *r, void *c) { char b[512]; if (!fgets(b, n < 512 ? n : 512, stdin)) { *r = 0; return 1; } int k = 0; for (; b[k]; k++) o[k] = (uint8_t)b[k]; *r = k; return 1; }
 
 /* SHGetValue (SumatraPDF) = open the key, read the value, close */
-W64(SHLWAPI, SHGetValueW, int, void *k, const uint16_t *sub, const uint16_t *v, uint32_t *t, uint8_t *d, uint32_t *s) {
-    void *h = 0; int r = w_advapi32_RegOpenKeyExW(k, sub, 0, 0x20019, &h); if (r) return r;
-    r = w_advapi32_RegQueryValueExW(h, v, 0, t, d, s); w_advapi32_RegCloseKey(h); return r;
-}
+/* SHGetValueW: w64/reg.c */
 
 /* ---------------- version.dll: the RT_VERSION resource of a loaded module or of a PE file on disk. A system DLL the
    program names (luanti reads kernel32.dll's, and uses the answer without checking it) gets a plain one saying 10.0 */
@@ -940,6 +1158,19 @@ W64(user32, VkKeyScanW, int16_t, uint16_t c) {
 K(ProcessIdToSessionId, int, uint32_t pid, uint32_t *s) { if (s) *s = 1; return 1; }   /* the one interactive session */
 K(IsWow64Process2, int, void *h, uint16_t *proc, uint16_t *native) { if (proc) *proc = 0; if (native) *native = 0x8664; return 1; }   /* a native 64-bit process on an x64 machine */
 K(GetCurrentPackageFullName, int32_t, uint32_t *n, uint16_t *o) { return 15700; }   /* APPMODEL_ERROR_NO_PACKAGE: not a Store app */
+/* the rest of the package-identity family: a desktop program has no package, and Windows says so with
+   APPMODEL_ERROR_NO_PACKAGE (15700), or APPMODEL_ERROR_NO_APPLICATION (15703) for the application id. Greenshot and
+   every .NET program built for both the Store and the desktop ask GetPackageFullName for its own process at start. A
+   length the caller passed is left as it was, as Windows leaves it. */
+K(GetPackageFullName, int32_t, void *proc, uint32_t *n, uint16_t *o) { return 15700; }
+K(GetPackageFamilyName, int32_t, void *proc, uint32_t *n, uint16_t *o) { return 15700; }
+K(GetPackageId, int32_t, void *proc, uint32_t *n, uint8_t *o) { return 15700; }
+K(GetCurrentPackageFamilyName, int32_t, uint32_t *n, uint16_t *o) { return 15700; }
+K(GetCurrentPackageId, int32_t, uint32_t *n, uint8_t *o) { return 15700; }
+K(GetCurrentPackagePath, int32_t, uint32_t *n, uint16_t *o) { return 15700; }
+K(GetCurrentPackageInfo, int32_t, uint32_t f, uint32_t *n, uint8_t *o, uint32_t *c) { if (c) *c = 0; return 15700; }
+K(GetApplicationUserModelId, int32_t, void *proc, uint32_t *n, uint16_t *o) { return 15703; }
+K(GetCurrentApplicationUserModelId, int32_t, uint32_t *n, uint16_t *o) { return 15703; }
 K(GetActiveProcessorGroupCount, uint16_t, void) { return 1; }
 K(SetThreadInformation, int, void *t, int cls, void *p, uint32_t n) { return 1; }   /* power throttling hints */
 K(SetCurrentDirectoryA, int, const char *p) { uint16_t w[1024]; return WFN("SetCurrentDirectoryW", int (*)(const uint16_t *))(a2w(p, w, 1024)); }

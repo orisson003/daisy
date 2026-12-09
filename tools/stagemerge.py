@@ -183,7 +183,8 @@ def _merge(vs, lay, gs, hs, ds, cps):
         for c in range(nv):
             cc = m.op(f'select i1 {sw}, i32 {3 - c}, i32 {c}') if step3 and c else str(c)
             k = add(m, b, cc); off = add(m, m.op(f'mul i32 {add(m, k, first)}, {ibb}'), res); v = ldraw(m, H, m.op(f'and i32 {off}, -4'))
-            s16 = m.op(f'lshr i32 {v}, {m.op(f"shl i32 {m.op(f"and i32 {off}, 2")}, 3")}'); s16 = m.op(f'and i32 {s16}, 65535'); v = m.op(f'select i1 {w32}, i32 {v}, i32 {s16}'); v = m.op(f'select i1 {ind}, i32 {v}, i32 {k}')
+            lo2 = m.op(f'and i32 {off}, 2'); sh = m.op(f'shl i32 {lo2}, 3')   # (one level of f-string: Python 3.9 has no deeper)
+            s16 = m.op(f'lshr i32 {v}, {sh}'); s16 = m.op(f'and i32 {s16}, 65535'); v = m.op(f'select i1 {w32}, i32 {v}, i32 {s16}'); v = m.op(f'select i1 {ind}, i32 {v}, i32 {k}')
             m.e(f'call void @st.v(i32 {v}, i32 {iid}, i32* {m.op(f"getelementptr i32, i32* {ptr}, i32 {c * N}")})')
     al = []
     def alloca(n, nm): al.append(f'  %{nm}.a = alloca [{max(n, 1)} x i32], align 4\n  %{nm} = getelementptr [{max(n, 1)} x i32], [{max(n, 1)} x i32]* %{nm}.a, i32 0, i32 0'); return f'%{nm}'
@@ -243,7 +244,7 @@ def _merge(vs, lay, gs, hs, ds, cps):
             x = m.op(f'call float @dx.op.unary.f32(i32 27, float {x})'); x = m.op(f'fdiv float {x}, {f}'); return m.op(f'select i1 {lo}, float {x}, float {m.op(f"fsub float 1.000000e+00, {x}")}')
         flip = otopo == 4
         if dom == 2:
-            t = m.op(f'udiv i32 {k}, 3'); c = m.op(f'urem i32 {k}, 3'); r = m.op(f'call float @dx.op.unary.f32(i32 24, float {m.op(f"fadd float {m.op(f"uitofp i32 {t} to float")}, 5.000000e-01")})'); r = m.op(f'fptoui float {r} to i32')
+            t = m.op(f'udiv i32 {k}, 3'); c = m.op(f'urem i32 {k}, 3'); tf = m.op(f'uitofp i32 {t} to float'); th = m.op(f'fadd float {tf}, 5.000000e-01'); r = m.op(f'call float @dx.op.unary.f32(i32 24, float {th})'); r = m.op(f'fptoui float {r} to i32')
             q = m.op(f'sub i32 {t}, {m.op(f"mul i32 {r}, {r}")}'); j = m.op(f'lshr i32 {q}, 1'); dn = m.op(f'trunc i32 {q} to i1'); is1 = m.op(f'icmp eq i32 {c}, 1'); is2 = m.op(f'icmp eq i32 {c}, 2')
             if flip: is1, is2 = is2, is1
             z1, z2 = m.op(f'zext i1 {is1} to i32'), m.op(f'zext i1 {is2} to i32'); dz = m.op(f'zext i1 {dn} to i32')
@@ -295,7 +296,7 @@ def _merge(vs, lay, gs, hs, ds, cps):
     for x in M: flags |= int(x.props.get(0, 'i64 0').split()[1])
     L = lambda a: ', '.join(f'!{i}' for i in a)
     for c in range(4): md[91000 + c] = L(cls[c])
-    md[91004] = ', '.join(f'!{91000 + c}' if cls[c] else 'null' for c in range(4)); md[91005] = f'void ()* @main, !"main", !91006, !91004, !91010'; md[91006] = '!91007, !91008, null'; md[91007] = '!91011, !91012'; md[91008] = L(n for *_, n in oute) if oute else ''
+    md[91004] = ', '.join(f'!{91000 + c}' if cls[c] else 'null' for c in range(4)); md[91005] = 'void ()* @main, !"main", !91006, !91004, !91010'; md[91006] = '!91007, !91008, null'; md[91007] = '!91011, !91012'; md[91008] = L(n for *_, n in oute) if oute else ''
     md[91010] = f'i32 0, i64 {flags}'; md[91011] = 'i32 0, !"SV_VertexID", i8 5, i8 1, !91013, i8 0, i32 1, i8 1, i32 0, i8 0, !91014'; md[91012] = 'i32 1, !"SV_InstanceID", i8 5, i8 2, !91013, i8 0, i32 1, i8 1, i32 1, i8 0, !91014'; md[91013] = 'i32 0'; md[91014] = 'i32 3, i32 1'
     md[91015] = f'!"vs", i32 6, i32 {minor}'; md[91016] = f'i32 1, i32 {minor}'
     for *_, n in oute: md[n] = re.sub(r'(!"SV_PrimitiveID", i8 \d+, i8 )10(, !\d+, i8 )\d+', r'\g<1>0\g<2>1', md[n])

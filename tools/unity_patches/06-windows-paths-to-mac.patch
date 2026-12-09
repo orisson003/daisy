@@ -1,0 +1,36 @@
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -60,6 +60,33 @@
+ #include "icall-decl.h"
+ #include "utils/mono-errno.h"
+ 
++/* A converted Windows game's own engine hands the runtime Windows paths: Application.dataPath is "C:/daisy/<game>_Data"
++   and Unity's Addressables read "C:/daisy/.../StreamingAssets/aa/settings.json". On the Mac that is a relative path
++   that does not exist, so File.Exists said no. Every file path here goes through one conversion: "C:\daisy" (either
++   slash, any case) becomes the game's folder (W64_ROOT, as DAISY's Windows layer maps it), another drive "X:\rest"
++   becomes "/rest", and a path with a drive takes forward slashes. Any other path is left exactly as it was. */
++static gchar *
++daisy_host_path (gchar *p)
++{
++	const char *root = g_getenv ("W64_ROOT");
++	gchar *r;
++	if (!p || !root || !g_ascii_isalpha (p [0]) || p [1] != ':' || (p [2] && p [2] != '\\' && p [2] != '/'))
++		return p;
++	if (!p [2])
++		r = g_strdup ("/");
++	else if (!g_ascii_strncasecmp (p + 3, "daisy", 5) && (!p [8] || p [8] == '\\' || p [8] == '/'))
++		r = g_strconcat (root, p + 8, (const char *)NULL);
++	else
++		r = g_strconcat ("/", p + 3, (const char *)NULL);
++	g_free (p);
++	for (gchar *q = r; *q; q++)
++		if (*q == '\\')
++			*q = '/';
++	return r;
++}
++#define mono_unicode_to_external_checked(n, e) daisy_host_path (mono_unicode_to_external_checked (n, e))
++#define mono_unicode_to_external(n) daisy_host_path (mono_unicode_to_external (n))
++
+ #define NANOSECONDS_PER_MICROSECOND 1000LL
+ #define TICKS_PER_MICROSECOND 10L
+ #define TICKS_PER_MILLISECOND 10000L

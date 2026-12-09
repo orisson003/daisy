@@ -1,0 +1,24 @@
+automake 1.13 and later refuse AM_CONFIG_HEADER (an error, not a warning); AC_CONFIG_HEADERS is the same macro
+under its current name. Needed to generate configure for Mono 2.6 on a Mac with current autotools (tools/unity_autogen.sh).
+--- a/configure.in
++++ b/configure.in
+@@ -5,7 +5,7 @@
+ # The extra brackets are to foil regex-based scans.
+ m4_ifdef([_A][M_PROG_TAR],[_A][M_SET_OPTION([tar-ustar])])
+ 
+-AM_CONFIG_HEADER(config.h)
++AC_CONFIG_HEADERS(config.h)
+ AM_INIT_AUTOMAKE(mono,2.6.5)
+ AM_MAINTAINER_MODE
+ 
+--- a/eglib/configure.ac
++++ b/eglib/configure.ac
+@@ -11,7 +11,7 @@
+    CFLAGS=$CFLAGS_FOR_EGLIB
+ fi
+ 
+-AM_CONFIG_HEADER(config.h)
++AC_CONFIG_HEADERS(config.h)
+ AM_INIT_AUTOMAKE(eglib,0.3)
+ AM_MAINTAINER_MODE
+ AM_PROG_CC_C_O

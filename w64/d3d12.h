@@ -655,7 +655,7 @@ M(IDXGIAdapter3, QueryVideoMemoryInfo, uint32_t, obj *t, uint32_t node, uint32_t
 M(IDXGIAdapter3, SetVideoMemoryReservation, uint32_t, obj *t, uint32_t n, uint32_t s, uint64_t v) { return 0; }
 M(IDXGIAdapter3, RegisterVideoMemoryBudgetChangeNotificationEvent, uint32_t, obj *t, void *h, uint32_t *c) { *c = 1; return 0; } M(IDXGIAdapter3, UnregisterVideoMemoryBudgetChangeNotification, void, obj *t, uint32_t c) {}
 M(IDXGIAdapter3, RegisterHardwareContentProtectionTeardownStatusEvent, uint32_t, obj *t, void *h, uint32_t *c) { *c = 1; return 0; } M(IDXGIAdapter3, UnregisterHardwareContentProtectionTeardownStatus, void, obj *t, uint32_t c) {}
-WINAPI64 static uint32_t w_IDXGIOutput_GetDesc(obj *, uint8_t *);
+W64_LINK WINAPI64 uint32_t w_IDXGIOutput_GetDesc(obj *, uint8_t *);
 M(IDXGIOutput6, GetDesc1, uint32_t, obj *t, uint8_t *d) { w_IDXGIOutput_GetDesc(t, d); memset(d + 96, 0, 56); uint32_t v = 8; memcpy(d + 96, &v, 4); float L[] = {0.64f, 0.33f, 0.3f, 0.6f, 0.15f, 0.06f, 0.3127f, 0.329f, 0.1f, 270, 270}; memcpy(d + 104, L, 44); return 0; }
 M(IDXGIOutput6, CheckHardwareCompositionSupport, uint32_t, obj *t, uint32_t *f) { *f = 0; return 0; }
 M(IDXGIOutput1, GetDisplayModeList1, uint32_t, obj *t, uint32_t f, uint32_t fl, uint32_t *n, uint32_t *o) { int k = nmodes(); if (o) { uint32_t m = *n; for (uint32_t i = 0; i < m && i < (uint32_t)k; i++) { uint32_t v[8] = {g_modes[i][0], g_modes[i][1], 60, 1, f ? f : 28, 1, 0, 0}; memcpy(o + 8 * i, v, 32); } if (m < (uint32_t)k) return 0x887a0003u; } *n = k; return 0; }

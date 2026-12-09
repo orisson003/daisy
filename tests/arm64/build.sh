@@ -55,5 +55,14 @@ BN=${BENCH:-20000}
 "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/bench/bench64.exe" "$O/bench64.obj" "$O/msvcrt64.lib" "$O/kernel64.lib"
 "$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -DBENCH=$BN -DBENCH_NOSORT -c con32.c -o "$O/bench64n.obj"
 "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/bench/bench64n.exe" "$O/bench64n.obj" "$O/msvcrt64.lib" "$O/kernel64.lib"
+# memory order litmus tests (tests/arm64/litmus.sh), in a folder of their own: their counts vary from run to run, so
+# diff.sh, which compares the text two paths print, must not pick them up
+mkdir -p "$O/litmus"
+printf 'LIBRARY kernel32.dll\nEXPORTS\nExitProcess@4\nCreateThread@24\nWaitForSingleObject@8\nCloseHandle@4\n' > "$O/kernel_lit.def"
+"$W/llvm-dlltool" -m i386 -k -d "$O/kernel_lit.def" -l "$O/kernel_lit.lib"
+"$W/clang" -target i686-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -c litmus.c -o "$O/litmus32.obj"
+"${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /fixed:no /out:"$O/litmus/litmus32.exe" "$O/litmus32.obj" "$O/msvcrt.lib" "$O/kernel_lit.lib"
+"$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -c litmus.c -o "$O/litmus64.obj"
+"${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/litmus/litmus64.exe" "$O/litmus64.obj" "$O/msvcrt_seh.lib" "$O/kernel_seh.lib"
 cp "$O/win32.exe" "$O/wingui32.exe"   # diff.sh builds this copy with the full 32-bit window layer (DAISY_GUI32=1)
 ls -la "$O"/*.exe

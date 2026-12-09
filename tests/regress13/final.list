@@ -1,0 +1,12 @@
+# tests/regress13/final.list: the apps closed for this DAISY release. A --final run (tests/regress13/run.sh) must find
+# each in its corpus as an input that must pass; one missing is a FAIL, so a release run cannot pass by leaving an app
+# out. Each found input still gets its own PASS/FAIL line from its checks. Fields, separated by ";":
+#   <category ERE> ; <how many inputs> ; <ERE on the input's file or folder name> ; <what it is>
+# The Swing app and the Linux glibc proofs are suites of the run (suite/swingapp, suite/*-glibc-proof), not inputs.
+unity                       ; 1 ; ^[Jj]enga                 ; Jenga (Unity 2021.3 Mono, Windows)
+dotnet|winforms|wpf|windows ; 1 ; ^[Gg]reenshot             ; Greenshot (.NET, WinForms and WPF)
+linux|linux-a64|deb         ; 1 ; [Bb]lob.?[Ww]ars.*\.deb$  ; Blob Wars (a Debian package)
+plugin                      ; 1 ; \.vst3$                   ; a Windows VST 3 plug-in
+plugin                      ; 2 ; \.dll$                    ; Windows VST 2 plug-ins (one 32-bit, one 64-bit)
+plugin                      ; 1 ; \.so$                     ; a Linux VST 2 plug-in
+plugin|mac32                ; 1 ; \.(component|vst)$        ; an old 32-bit Mac plug-in

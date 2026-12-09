@@ -1,0 +1,9 @@
+ldmul_x1000 10000
+vadd 70302000
+swap -8499875
+dlmix 30042
+fimix 50012
+bigmake 552211
+bigsum 502
+fmix_x10 47
+sum9 936

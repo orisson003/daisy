@@ -10,6 +10,7 @@ Any gs access in another form stops the build: it would silently read macOS's ow
   pe64.py build <pe> <prefix> <out> [--base N] [--no-gs]     writes <out>.s and <out>.flags   (--no-gs: test control)
 """
 import struct, sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import packers
 from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 from capstone.x86 import X86_OP_REG, X86_OP_MEM, X86_REG_GS, X86_REG_INVALID
 
@@ -179,7 +180,9 @@ def build(path, pfx, out, base=None, nogs=False, tables_ok=False, one_segment=Fa
     parts = [('h', 0, (p.hdr + 0xfff) & ~0xfff, 'rw')]
     for i, (nm, va, vs, rs, rp, ch) in enumerate(p.secs):
         parts.append((str(i), va, (vs + 0xfff) & ~0xfff, 'rx' if p.iscode(p.secs[i]) else 'rw'))
-        if p.iscode(p.secs[i]) and ch & 0x80000000: raise SystemExit(f'{path}: section {nm} is both writable and executable (self-modifying or packed)')
+        if p.iscode(p.secs[i]) and ch & 0x80000000:
+            why = packers.stop_message(path)
+            raise SystemExit(why or f'{path}: section {nm} is both writable and executable (self-modifying or packed)')
     parts += [('s', slot, 0x1000, 'rw'), ('t', cs, (max(len(tc), 1) + 0xfff) & ~0xfff, 'rx')]
     # neighbours with the same protection become one segment: the Mac linker allows 255 in a program
     parts.sort(key=lambda q: q[1]); merged = []
@@ -219,9 +222,7 @@ def build(path, pfx, out, base=None, nogs=False, tables_ok=False, one_segment=Fa
     open(out + '.flags', 'w').write('\n'.join(flags) + '\n')
     print(f'{os.path.basename(path)}: base {base:#x}, {len(p.functions())} functions, {nrel} relocations, {0 if nogs else len(good)} gs sites rewritten, {len(bad)} refused')
 
-# Detection only. A protected program is reported and refused; nothing here removes or works around protection.
-PACKERS = {'.bind': 'SteamStub wrapper', '.themida': 'Themida', '.winlice': 'WinLicense', '.vmp0': 'VMProtect', '.vmp1': 'VMProtect',
-           '.arch': 'Denuvo-like', '.upx0': 'UPX', 'upx0': 'UPX', '.enigma1': 'Enigma'}
+# Detection only (packers.py). A protected program is reported and refused; nothing here removes or works around protection.
 APIS = {'d3d9': 'Direct3D 9', 'd3d10': 'Direct3D 10', 'd3d11': 'Direct3D 11', 'd3d12': 'Direct3D 12', 'dxgi': 'DXGI', 'vulkan-1': 'Vulkan',
         'opengl32': 'OpenGL', 'dsound': 'DirectSound', 'xaudio2_8': 'XAudio2', 'xaudio2_9': 'XAudio2', 'dinput8': 'DirectInput', 'xinput1_3': 'XInput',
         'xinput1_4': 'XInput', 'mfplat': 'Media Foundation', 'steam_api64': 'Steam', 'steam_api': 'Steam', 'bink2w64': 'Bink'}
@@ -233,8 +234,10 @@ def inspect(path):
     print(f'{os.path.basename(path)}: {"64" if p.is64 else "32"}-bit, machine {p.machine:#x}, {len(p.b)>>10} KB, {len(im)} imports from {len(dl)} DLLs')
     print('  uses: ' + (', '.join(sorted({APIS[d[:-4]] for d in dl if d[:-4] in APIS})) or 'no known graphics/sound API in its import table'))
     if p.dirs[14][1]: stop.append('.NET program: code is made at run time')
+    for kind, name, why in packers.identify(path):
+        if kind == 'unpack': warn.append(f'packed with {name} ({why}): unpacked with upx -d before the rewrite')
+        else: stop.append(f'{name} ({why})' if kind != 'unreadable' else why)
     for nm, va, vs, rs, rp, ch in p.secs:
-        if nm.lower() in PACKERS: stop.append(f'section {nm}: {PACKERS[nm.lower()]}')
         if p.iscode((nm, va, vs, rs, rp, ch)):
             e = entropy(p.b[rp:rp+rs])
             if rs > 4096 and e > 7.6: stop.append(f'code section {nm} looks encrypted or packed (entropy {e:.2f} of 8)')

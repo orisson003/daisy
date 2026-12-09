@@ -10,7 +10,7 @@ The project grew out of getting classic 32-bit Windows games running on iPadOS 2
 
 - **No-JIT AOT Arm64 runtime on iPadOS (32-bit & 64-bit):**
   - **32-bit (`runtime/` + `ios/`):** Maps Daisy's 4 GB guest window and shared runtime-image alias using public `vm_allocate` / `vm_remap` APIs (`runtime/arm64/glue.c`), with 16 KiB Apple Silicon page-safe freeing (`runtime/lowheap.c`, `runtime/k32_core.c`).
-  - **64-bit (`w64/` + `ios/AppHost64.m`):** Lifts `PE32+` x86-64 executables and DLLs via `pe2mac/lift_a64.py`, generates iOS Arm64 thunks across all 27 `w64/` runtime modules (`tools/a64thunks.py`), and maps fixed 64-bit image bases via `vm_allocate(VM_FLAGS_FIXED)` (`w64/a64glue.c`).
+  - **64-bit (`w64/` + `ios/AppHost64.m`):** Lifts `PE32+` x86-64 executables and DLLs via `pe2mac/lift_a64.py`, generates iOS Arm64 thunks across every `w64/` runtime module (47 files after the merge with upstream 1.3) (`tools/a64thunks.py`), and maps fixed 64-bit image bases via `vm_allocate(VM_FLAGS_FIXED)` (`w64/a64glue.c`).
 - **Keychain-backed Steam verification for offline play (Specialty, 32-bit):** Because iOS has no desktop Steam client, this fork introduces a Mac-verified, Keychain-persisted Steam workflow (`ios/steam_ios.m`, `tools/steam_ios_helper.py`):
   - **Build-time Mac provisioning (`--provision-steam`):** Verifies ownership of your legally owned Steam copy once against your Mac's live Steam client (`BIsSubscribedApp` + `GetAppOwner == GetSteamID`), embeds the verified profile at build time, and stores it in the device-only iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) on first launch so the iPad app runs completely offline afterward.
   - **Live TLS-pinned Wi-Fi verification (`--prepare-wifi` / `--wifi`):** Alternatively pairs the iPad over LAN HTTPS (pinned self-signed cert + Bearer token) to verify live sign-in with your Mac's Steam client once, then caches the verified offline profile into Keychain.
@@ -69,17 +69,17 @@ If you want to test the AOT memory layout, PE loader, and GUI/touch/storage pipe
 | Target | What Works Today | Verified So Far |
 | --- | --- | --- |
 | **32-bit Windows (`x86` → Arm64)** | Full `ios/` UIKit/Metal/audio/Steam backend and `tools/build_ios.py` Xcode generator | `DaisyProbe`, `lowheap_pages.c`, and the original single-game architecture verified on physical iPad hardware; generalized `ios/` backend + `tools/build_ios.py` verified via `xcodebuild -sdk iphoneos` |
-| **64-bit Windows (`PE32+` / `w64` → Arm64)** | Full iOS-ported `w64/` runtime (UIKit `user32.m`, Metal D3D9/D3D11/D3D12, GDI/GDI+, CoreText, WASAPI/WinMM, XInput) + `ios/AppHost64.m` + `tools/build_ios.py` 64-bit mode (`--sdk iphoneos \| iphonesimulator \| both`). Desktop OpenGL (WGL) and 64-bit Steam provisioning are not supported yet. | All 28 `w64/` files (3,762 Arm64 thunks) + `Counter64` & `DaisyProbe64` verified with `xcodebuild` for both `iphoneos` and `iphonesimulator` (plus macOS arm64 regression); `Counter64` launched in iPad Simulator; on-device physical iPad interaction & VA-ceiling testing is still pending |
+| **64-bit Windows (`PE32+` / `w64` → Arm64)** | Full iOS-ported `w64/` runtime (UIKit `user32.m`, Metal D3D9/D3D11/D3D12, GDI/GDI+, CoreText, WASAPI/WinMM, XInput) + `ios/AppHost64.m` + `tools/build_ios.py` 64-bit mode (`--sdk iphoneos \| iphonesimulator \| both`). Desktop OpenGL (WGL) and 64-bit Steam provisioning are not supported yet. | All 47 thunked `w64/` files (upstream 1.3 sync) + `Counter64` & `DaisyProbe64` verified with `xcodebuild` for both `iphoneos` and `iphonesimulator` (plus macOS arm64 regression); `Counter64` launched in iPad Simulator; on-device physical iPad interaction & VA-ceiling testing is still pending |
 
 > This is an independent non-commercial fork and is not affiliated with NullMoth Systems.
 
 <details>
 <summary>Upstream Daisy documentation for macOS</summary>
 
-DAISY turns Windows programs and old 32-bit Mac apps into real 64-bit Mac apps. It doesn't run them in a virtual machine or
-an emulator. It rewrites the program's code once, ahead of time, and links it with its own Mac versions of the Windows
-pieces the program expects (windows, Direct3D, sound, files, threads). What comes out is an ordinary app in your
-Applications folder.
+DAISY turns Windows programs, Linux programs, Java programs and old 32-bit Mac apps into real Mac apps. It doesn't
+run them in a virtual machine or an emulator. It rewrites the program's code once, ahead of time, on your Mac, and
+links it with its own Mac versions of the pieces the program expects (windows, Direct3D, sound, files, threads). What
+comes out is an ordinary app in your Applications folder.
 
 Download the latest version from [Releases](https://github.com/nullmoth/daisy/releases/latest).
 
@@ -93,8 +93,8 @@ Download the latest version from [Releases](https://github.com/nullmoth/daisy/re
 4. If macOS asks to install the command line developer tools, say yes. DAISY uses Apple's compiler to build each app.
 
 You need macOS 13 or later. DAISY builds for the Mac you convert on: an Apple silicon Mac gets a native Apple silicon
-app, an Intel Mac gets an Intel app. Audio plug-ins are still built for Intel and run through Rosetta on Apple silicon.
-To pick yourself, start the conversion with `DAISY_ARCH=x86_64`, `arm64`, or `universal`.
+app, an Intel Mac gets an Intel app, and audio plug-ins follow the same rule. To pick yourself, start the conversion
+with `DAISY_ARCH=x86_64`, `arm64`, or `universal` (one app that runs natively on both).
 
 ## Using it
 
@@ -103,7 +103,10 @@ Drop something on the DAISY window:
 - a game or program folder
 - a `.zip`, a disk image (`.dmg`), or a Windows installer
 - a single `.exe`
-- an audio plug-in (`.dll` or `.vst`), a folder of them, or a zip of them
+- a Linux program or package: an AppImage, a `.deb`, `.rpm` or `.tar` package, a Flatpak (`.flatpak` or
+  `.flatpakref`), or a folder
+- a Java program (`.jar`)
+- an audio plug-in (Windows `.dll` or `.vst3`, an old Mac `.vst`, a Linux `.so`), a folder of them, or a zip of them
 
 DAISY unpacks it, finds the main program, and converts it. Small programs take under a minute; a big game can take
 several minutes the first time. Converting the same 32-bit game again later (after a DAISY update, say) is much faster,
@@ -124,8 +127,9 @@ Valve's public Proton repository. If Steam isn't running when you start the game
 
 ### Audio plug-ins
 
-Windows VST 2 plug-ins (32-bit or 64-bit) and 32-bit Mac VST 2 plug-ins are installed as 64-bit VST 2 and Audio Unit
-plug-ins in `~/Library/Audio/Plug-Ins`, with their own editor windows. They work in Logic and any other host.
+Windows VST 2 plug-ins (32-bit or 64-bit), Windows VST 3 plug-ins, old 32-bit Mac VST 2 plug-ins and Linux VST 2
+plug-ins are each installed in `~/Library/Audio/Plug-Ins` as a VST 3, a VST 2, an Audio Unit and a CLAP plug-in, with
+their own editor windows. They work in Logic and any other host.
 
 ## What works
 
@@ -133,20 +137,32 @@ plug-ins in `~/Library/Audio/Plug-Ins`, with their own editor windows. They work
   controls
 - 32-bit Windows games and programs: Direct3D 9, DirectDraw, OpenGL, DirectSound, XAudio2, full Windows menus, dialogs
   and toolbars
+- .NET programs, compiled ahead of time into the app (WinForms programs; WPF programs only in part so far)
+- Unity games: IL2CPP games, and Mono games from Unity 2020.2 on (on Intel Macs from Unity 2017.1 on). Their C# code
+  is compiled ahead of time when you convert
+- XNA and MonoGame games
+- Linux programs for x86-64, 32-bit x86 and arm64, with their libraries, using SDL, OpenGL, Vulkan or X11 windows and
+  Linux sound (programs for RISC-V, POWER, MIPS and 32-bit ARM are on their way)
+- Java programs, including games using LWJGL
 - 32-bit Mac apps that current macOS won't open: SDL games, Cocoa apps and Carbon apps
 - Steam games whose only protection is Steam itself
 
 ## What doesn't
 
-- Games with kernel anti-cheat (EasyAntiCheat, BattlEye, Vanguard and the like). DAISY spots these and says so instead
-  of converting them.
-- Games whose program is encrypted by DRM (Denuvo, SecuROM, StarForce and the like).
-- .NET programs and Unity games built with Mono. They make their machine code while they run, and DAISY can only
-  rewrite code that exists ahead of time. DAISY says so instead of converting them. (Unity games built with IL2CPP
-  work.)
+- Games with kernel anti-cheat (EasyAntiCheat, BattlEye, Vanguard and the like). There's no Mac side for their kernel
+  part to talk to. DAISY spots these and says so instead of converting them.
+- Games whose program is encrypted by DRM (Denuvo, SecuROM, StarForce and the like), and games protected by Steam's
+  own wrapper (SteamStub). DAISY says so.
+- Programs packed with something other than UPX (MPRESS, ASPack, Themida and the like). DAISY names the packer and
+  stops. An unpacked copy of the program converts.
+- Unity games from Unity 5 to 2018 that use the old Mono runtime, and 32-bit Unity Mono games: coming. Until then
+  DAISY says so instead of converting them. (Old Unity games built with IL2CPP work.)
+- Programs that make machine code while they run, with an engine DAISY doesn't know (some emulators, browsers built
+  into a program, script engines with their own compiler). DAISY names the engine instead of crashing later.
 
-Programs that use LuaJIT (LÖVE games, Luanti and others) run their Lua in LuaJIT's interpreter, because its compiler
-also makes code while running. They work, but heavy Lua code runs slower than on Windows.
+Programs that use LuaJIT (LÖVE games, Luanti and others) run their Lua with LuaJIT's interpreter, built for the Mac,
+because its compiler makes code while running. They work, but heavy Lua code runs slower than on Windows. Programs
+that embed Chromium (CEF) get the Mac's own Chromium of the same version.
 
 ## Tips
 
@@ -175,7 +191,7 @@ You need macOS 13 or later with Xcode or the command line developer tools (`xcod
 straight from the repository you also need Python 3.12 or later with the `capstone` module
 (`python3 -m pip install capstone`).
 
-The finished app is self-contained, so `app/build_app.sh` also packs in four things that are too big to check in, or
+The finished app is self-contained, so `app/build_app.sh` also packs in five things that are too big to check in, or
 aren't ours to. It finds each one through an environment variable:
 
 | Variable | What it points at |
@@ -184,13 +200,15 @@ aren't ours to. It finds each one through an environment variable:
 | `DAISY_SC` | The shader tools: `bin/conv12` and the other converters, the DirectX shader compiler, and Apple's Metal shader converter library (`lib/`) |
 | `DAISY_SYS` | Microsoft's redistributable Visual C++ runtime DLLs (`vcruntime140.dll`, `msvcp140.dll` and the rest), x64 |
 | `DAISY_SYS32` | The same DLLs for x86, from Microsoft's x86 redistributable |
+| `DAISY_NET` | `bin/netfix` and `bin/DAISY.Compat.dll`, built from `net/` with the .NET SDK (`net/build.sh`) |
 
 Then:
 
 ```sh
 git clone https://github.com/nullmoth/daisy.git
 cd daisy
-DAISY_BUNDLE=/path/to/py DAISY_SC=/path/to/sc DAISY_SYS=/path/to/sys DAISY_SYS32=/path/to/sys32 bash app/build_app.sh ./build
+DAISY_BUNDLE=/path/to/py DAISY_SC=/path/to/sc DAISY_SYS=/path/to/sys DAISY_SYS32=/path/to/sys32 DAISY_NET=/path/to/net \
+  bash app/build_app.sh ./build
 ```
 
 The app ends up at `build/DAISY.app`.
@@ -213,9 +231,15 @@ the runtime gets recompiled and the program relinked. `tools/daisy64.py` does th
 - `runtime/` is the Mac side of every Windows function a 32-bit program calls (windows, GDI, Direct3D, sound, files,
   threads, Steam)
 - `w64/` is the same for 64-bit programs
-- `m32/` is the runtime for old 32-bit Mac apps (SDL, Cocoa, Carbon), plus the Audio Unit and VST 2 plug-in shims
+- `linux/` is the Mac side of a Linux program (its system calls, threads, signals, and its windows, sound and graphics
+  libraries); `tools/elf2mac.py` reads and rewrites Linux programs and packages
+- `net/` and `tools/daisynet.py` compile .NET programs ahead of time; `tools/unity*.py` and `tools/unity_aot.sh` do
+  Unity's C# code; `tools/java2mac.py` does Java
+- `m32/` is the runtime for old 32-bit Mac apps (SDL, Cocoa, Carbon), plus the VST 3, VST 2, Audio Unit and CLAP
+  plug-in shims
 - `app/` is the DAISY app and `convert.sh`, the script it runs for each conversion
 - `tools/` holds the build tools and the generators for the API tables; `tests/` holds small test programs
+- `docs/` holds the design note for each route; [CONTRIBUTING.md](CONTRIBUTING.md) says where to start
 
 </details>
 

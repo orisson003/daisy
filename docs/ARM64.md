@@ -1,7 +1,7 @@
 # DAISY on arm64: native Apple silicon output
 
-Today DAISY emits x86-64 code, so a converted app runs on Apple silicon only through Rosetta. This note is the plan
-and the current state of native arm64 output. Status at the end.
+DAISY's output runs natively on Apple silicon: the rewritten code is compiled for arm64, and the same lift is compiled
+for x86_64 for Intel Macs. This note describes how the arm64 output is made and checked.
 
 ## 1. The route: lift each basic block to C, compile with clang
 
@@ -88,8 +88,41 @@ native the program called, calling back: a window procedure, a `qsort` comparato
 own `cpu_t`.
 
 **Threads and atomics.** `lock` instructions, `xchg` with memory, `xadd` and `cmpxchg`/`cmpxchg8b` use C11 atomics
-(sequentially consistent); arm64's weaker memory order is otherwise not hidden. Lock-free code that relies on x86 store
-ordering without `lock` needs barriers: see 6.
+(sequentially consistent).
+
+**Memory order.** x86 is TSO: stores are seen in program order and no access passes an older load; only a load may
+pass an older store to another address. Programs rely on that without any `lock`: a spinlock released with a plain
+`mov`, double-checked initialisation, job queues and ring buffers that publish data and then an index. arm64 lets
+loads and stores pass each other, and the C compiler that builds the lifted code may keep a guest value in a register
+across a loop. `DAISY_A64_ORDER`, read by the lifter, chooses how guest loads and stores are written:
+
+| policy | loads | stores | what is left out |
+|---|---|---|---|
+| `tso` (default) | acquire (`ldapr`) | release (`stlr`) | nothing: this is x86's order |
+| `nostack` | acquire, plain for the stack | release, plain for the stack | an instruction whose only memory accesses go through esp/rsp (and push, pop, call, ret) |
+| `none` | plain | plain | everything: the weak order of before, for single-threaded programs and for measuring the cost |
+
+An acquire load followed by release stores is exactly TSO on arm64: the release keeps every earlier access before
+the store, the acquire keeps every later access after the load, and a release store followed by an acquire (RCpc)
+load to another address may still be reordered, which is x86's store buffer. The ordered helpers are the plain ones
+with an `o` (`LD32o`, `ST32o`, ... in `runtime/arm64/x86cpu.h`); the lifter renames an instruction's accesses to them
+(`Lifter.ordered`). `ldapr`/`stlr` need natural alignment, so a misaligned access, and the two halves of a 16-byte
+one, take a plain access with a fence on the ordering side (`dmb ishld` after a load, `dmb ish` before a store).
+Accesses through a raw pointer (the `rep movs`/`stos` fast paths, 80-bit x87 operands, 32-byte vectors, gathers) get
+a release fence before the instruction and an acquire fence after it. Locked instructions are sequentially consistent
+already and are left alone. Not ordered by any policy: memory the runtime's native code touches (it uses its own
+synchronisation).
+
+`nostack` is cheaper and almost always right, but not always: a thread that waits on a flag in its own stack frame,
+set through a pointer by another thread, and then reads the data published with it, reads both through rsp, and
+neither is ordered (the litmus test MPSTACK). rbp-based accesses are always ordered (with frame-pointer omission rbp
+is a general register). `tools/build.py` keeps a lifted 32-bit module while it is newer than its sources and does not
+record the policy, so a change of policy needs a fresh output folder (or the module objects removed).
+
+`tests/arm64/litmus.c` (built by `build.sh` into `<out>/litmus`, run by `litmus.sh`) checks the order with two
+threads and plain `mov`s, many rounds: message passing (also with 16-byte SSE data), load buffering, 2+2W and a
+spinlock released by a plain store must never show the forbidden outcome; store buffering, which x86 allows, is the
+witness that the threads overlap, and the `none` policy is the negative control.
 
 ## 3. What in runtime/ is portable
 
@@ -130,7 +163,7 @@ answer, and a deliberately changed line must be caught. Programs named `win*` op
 compares what was built, on a Mac with a display. `wingui32` is `win32.exe` built with the full 32-bit window layer.
 
 `tests/arm64/certify.py <work>` is the instruction certifier: 2,063 instruction forms (every width and operand kind
-the lifter handles: integer, flags, string, stack, SSE/SSE2, x87, and every branch: jcc, jmp, loop, jecxz/jrcxz, call,
+the lifter handles: integer, flags, string, stack, SSE/SSE2 to SSE4.2, AVX/AVX2/FMA/BMI, x87, and every branch: jcc, jmp, loop, jecxz/jrcxz, call,
 indirect jumps and calls, ret), 16 register, flag, xmm, x87 and memory states each, run as x86 code (Rosetta) and as
 lifted arm64 code. Every general register, the defined flags, DF, every xmm register, MXCSR's control bits, 512 bytes
 of memory, the x87 stack (top, tags, values, the control word, C0-C3 where the manual defines them) and, for a branch,
@@ -140,66 +173,20 @@ x87 register must each be caught. Not covered: cpuid/rdtsc and MXCSR exception f
 Intel manual (cmpxchg's CF/PF/AF/SF/OF) the certifier says it did not compare them. An Intel Mac would be the better
 truth.
 
+The SSE4.2 string compares (`pcmpestri`, `pcmpestrm`, `pcmpistri`, `pcmpistrm`, legacy and VEX, and the REX.W forms
+that read their lengths from rax/rdx) are certified at every imm8 element format x aggregation x polarity, with bit 6
+both ways, against states built to match (a small alphabet, terminators at chosen elements, a needle copied into the
+haystack, explicit lengths around 0, 8 and 16 of both signs). They are lifted through `s42_*` in
+`runtime/arm64/x86cpu.h`, written from the manual's definition, so `a64_cpuid` offers SSE4.2 and an image that uses
+them keeps AVX.
+
+`tests/arm64/cbcall.py <work>` checks entries into the program from native code: three Windows x64 callbacks (int
+and double arguments, two of them on the stack, an integer and a double result) are lifted and called by native arm64
+functions through a typed entry, an entry made from the lifter's reading of the function, and the fault fallback.
+Each must give the right value, the direct entries must take no fault, and the integer-only entry (the old behaviour)
+must come out wrong.
+
 `tests/arm64/speed.py <work> <bench dir>` times `con32`/`con64` and `con32.c` built with `-DBENCH` (its kernels in a
 loop) natively for arm64, natively for x86-64 under Rosetta, through the DAISY x86-64 path and through the arm64 path:
 medians of 5 runs, every variant must print the same.
 
-## 6. Next
-
-1. **Callbacks the runtime stores** (a window class's procedure, a pointer in a structure) still reach the program
-   through the fault path, which costs a signal per call; typed callback parameters no longer do. Floating point
-   arguments to a callback are not passed on either path.
-2. **Speed**: a native-to-program callback costs about 190 ns (bench64 1.96 s against 0.46 s without callbacks).
-   Registers across blocks go through `cpu_t`; passing them as arguments with `preserve_none` would keep them in arm64
-   registers across tail calls, and block merging would remove most dispatches.
-3. **Self-modifying and run-time-made code** (Delphi window procedure thunks are handled by pattern, as on x86-64):
-   anything else needs a fallback interpreter.
-4. Running the certifier against an Intel Mac.
-
-## Status
-
-Run on an Apple silicon Mac (macOS 26.5), `tests/arm64/diff.sh <32-bit exes> <work> <64-bit exes>`:
-
-```
-ok   con32_sse: 29 lines, the same on x86-64 and arm64
-ok   con32_x87: 29 lines, the same on x86-64 and arm64
-ok   con64: 29 lines, the same on x86-64 and arm64 (64-bit runtime)
-ok   fault64 (x86_64): prints what Windows does
-ok   fault64 (arm64): prints what Windows does
-ok   seh64: 11 lines, the same on x86-64 and arm64 (64-bit runtime)
-ok   control: a changed line is caught
-PASS 5 programs
-```
-
-`tests/arm64/certify.py`: `2063 forms x 16 states = 33008 runs: 2063 forms identical, 0 differ, 0 not lifted`. It found
-53 differing forms at first and more once x87 was in, all fixed: NaN results of SSE and x87 arithmetic and square roots
-(x86's negative "indefinite" NaN), rcr's OF, the upper half of a 32-bit register after a shift or rotate by 0 and after
-cmpxchg, cmpxchg8b writing edx:eax on success, fprem/fprem1's quotient bits and partial remainder, fxtract of 0, infinity
-and NaN, fxam's classes, and rcpss/rsqrtss on tiny inputs.
-
-`tests/arm64/speed.py` (Apple M4, seconds, medians of 5):
-
-| program | native arm64 | native x86-64 (Rosetta) | DAISY x86-64 | DAISY arm64 |
-|---|---|---|---|---|
-| con32 | 0.004 | 0.009 | 0.015 | 0.007 |
-| con64 | 0.004 | 0.008 | 0.014 | 0.007 |
-| bench32 | 0.578 | 0.641 | 0.762 | 0.697 |
-| bench64 | 0.586 | 0.650 | 0.716 | 1.963 |
-| bench64 without qsort | 0.551 | 0.577 | 0.654 | 0.461 |
-
-Precise fault state costs nothing measurable (bench64 without it: 1.942).
-
-- **32-bit programs**: lifted and linked with the full DAISY runtime by `tools/build.py --arch arm64` into a native
-  arm64 Mach-O. The window layer's functions are called through typed invokers made by `tools/a64thunks.py
-  --invokers` (arm64 packs stack arguments by size, so the x86-64 path's sixteen-integer call was wrong past the eighth
-  argument).
-- **64-bit programs**: `tools/daisy64.py --arch arm64` lifts the program and builds DAISY's 64-bit runtime for arm64;
-  `--arch universal` builds both and joins them with lipo. Every `WINAPI64` function gets a thunk made at build time
-  (`tools/a64thunks.py`) that reads the Windows x64 arguments from the lifted program's registers and stack and turns a
-  program function pointer passed as a typed parameter into a native entry point; calls into the program go through
-  `a64_call64`, or through the fault handler when a native calls a guest pointer directly. Exceptions, unwinding,
-  setjmp/longjmp, threads and fibers run on the lifted register file, and a memory fault in lifted code is an access
-  violation with the exact context (the lifter stores the changed registers before each access that can fault).
-- **Windowed programs** (`win32`, `wingui32`, `win64`) build for arm64 on a headless Mac; they have not been run on a
-  Mac with a display yet.
-- **Not yet run**: real games, and lift coverage on large real 64-bit programs.

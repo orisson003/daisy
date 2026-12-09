@@ -38,6 +38,9 @@ def objpath(job):
     """the object a module job produces: <out>.o for x86-64, <out>.a64.o for arm64"""
     return job[3] + ('.a64.o' if len(job) > 4 and job[4] == 'arm64' else '.o')
 
+# the memory-order policy the lifted code was made with (DAISY_A64_ORDER): part of the cache key, so changing it relifts
+ORDER = os.environ.get('DAISY_A64_ORDER', '')
+
 def one_a64(job):
     """arm64: lift the module to C (pe2mac/lift_a64.py), compile the shards, and combine them into one object"""
     path, pfx, base, out, _ = job
@@ -45,7 +48,7 @@ def one_a64(job):
     lf = os.path.join(HERE, 'pe2mac', 'lift_a64.py')
     newest = max(os.path.getmtime(lf), os.path.getmtime(os.path.join(HERE, 'pe2mac', 'rewrite.py')),
                  os.path.getmtime(os.path.join(HERE, 'runtime', 'arm64', 'x86cpu.h')), os.path.getmtime(path))
-    if os.path.exists(o) and os.path.exists(d + '.base') and open(d + '.base').read() == hex(base) and os.path.getmtime(o) > newest:
+    if os.path.exists(o) and os.path.exists(d + '.base') and open(d + '.base').read() == hex(base) + ORDER and os.path.getmtime(o) > newest:
         return f'{os.path.basename(path)}: up to date (arm64)'
     if os.path.exists(o): os.remove(o)          # a stale object from an older lift must not be linked
     r = subprocess.run([sys.executable, '-I', '-B', lf, path, pfx, d, '--base', hex(base)], capture_output=True, text=True)
@@ -62,7 +65,7 @@ def one_a64(job):
     k = subprocess.run(CC_A64 + ['-r', '-nostdlib', '-o', o] + objs, capture_output=True, text=True)
     if k.returncode:
         return f'COMBINE FAILED {path}\n{k.stderr[:3000]}'
-    open(d + '.base', 'w').write(hex(base))
+    open(d + '.base', 'w').write(hex(base) + ORDER)
     return r.stdout.strip()
 
 def one(job):
@@ -248,9 +251,13 @@ def main():
     archs = ['x86_64', 'arm64'] if arch == 'universal' else [arch]
     gamedir, outdir, exe, dlls = argv[1], argv[2], argv[3], [a for a in argv[4:] if a != '--plugin']
     os.makedirs(outdir, exist_ok=True); optional = set()
-    if dlls == ['--auto']:
+    if dlls[:1] == ['--auto']:
+        # names after --auto are modules no scan can find, needed as well: a 32-bit Unity game's Mono runtime and its
+        # ahead-of-time images (<assembly>.dll.dll), whose names Mono makes while it runs (docs/UNITY.md 7)
+        extra = [d.lower() for d in dlls[1:]]
         vc = add_vc32(gamedir)
-        need, opt = auto_modules(gamedir, exe); need += [d for d in vc if d not in need and d not in opt]; dlls = need + opt; optional = {prefix(d) for d in opt}
+        need, opt = auto_modules(gamedir, exe); need += [d for d in vc if d not in need and d not in opt]
+        need += [d for d in extra if d not in need and d not in opt]; dlls = need + opt; optional = {prefix(d) for d in opt}
         print('modules:', ' '.join(dlls))
     jobs, regs, base = [], [], 0x01000000
     for name in [exe] + dlls:
@@ -359,13 +366,13 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
                 srcs[k] = o
         cmd = CC_A64 + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
               ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface', '-Wl,-w',
-               '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'Security']
+               '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'Security']
         return subprocess.run(cmd, capture_output=True, text=True)
     cmd = CC + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
           ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface',   # weak hooks of the 64-bit layer (w64/d9glue.m): absent here, so 0
            '-Wl,-pagezero_size,0x1000', '-Wl,-image_base,0xa0000000', '-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w',   # without -no_fixup_chains a newer linker ignores the load address
           
-           '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'Security'] + (['-framework', 'CoreText'] if gui else [])
+           '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'Security'] + (['-framework', 'CoreText'] if gui else [])
     return subprocess.run(cmd, capture_output=True, text=True)
 
 if __name__ == '__main__':

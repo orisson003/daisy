@@ -87,7 +87,21 @@ static void fatal(const char *fmt, const char *a) { fprintf(stderr, "pe2: "); fp
 
 static int g_tracenat = -1;
 static __thread uint32_t t_lastnat;   /* the last Windows function this thread called: the crash report names it */
+static uint64_t dispatch(uint32_t idx, uint32_t *args);
+/* every native the program calls: the thread is out of program code while it runs (k32_core.c SuspendThread: a
+   collector's stop leaves it running there, as it may hold malloc's lock, and it parks on its way back) */
 uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
+#if defined(__x86_64__)
+    /* the program's ebx is kept in rbx across the bridge: saved here, in this frame on the program's stack, so a
+       collector scanning that stack while the native runs sees it (k32_core.c GetThreadContext) */
+    __asm__ volatile("" ::: "rbx");
+#endif
+    int prev = pe2_native_enter();
+    uint64_t r = dispatch(idx, args);
+    pe2_native_leave(prev);
+    return r;
+}
+static uint64_t dispatch(uint32_t idx, uint32_t *args) {
     /* PE2_TRACE_NAT=name1,name2: log only natives whose name contains one of them (a full trace of a running
        game writes gigabytes in minutes) */
     static char filt[16][48]; static int nf;
@@ -736,7 +750,10 @@ uint64_t pe2_callback(uint32_t orig, const uint32_t *args, uint32_t n) {
     volatile char here;
     uint64_t sp = ((uint64_t)(uintptr_t)&here - 512) & ~15ull;
     if (sp >= 0x100000000ull) sp = rd32(pe2_teb + TEB_STACKTOP) - 64;    /* on a native stack: use the thread's */
-    return pe2_call_game(neu, args, n, sp, ecx, (uint64_t)(uintptr_t)pe2_teb);
+    int g = pe2_guest_enter();
+    uint64_t r = pe2_call_game(neu, args, n, sp, ecx, (uint64_t)(uintptr_t)pe2_teb);
+    pe2_guest_leave(g);
+    return r;
 }
 /* the same call for code that returns a float or double: x87 st0, which the x86-64 ABI reads as a long double */
 #ifdef __aarch64__
@@ -754,7 +771,10 @@ long double pe2_callback_fp(uint32_t orig, const uint32_t *args, uint32_t n) {
     volatile char here;
     uint64_t sp = ((uint64_t)(uintptr_t)&here - 512) & ~15ull;
     if (sp >= 0x100000000ull) sp = rd32(pe2_teb + TEB_STACKTOP) - 64;
-    return pe2_call_game_fp(neu, args, n, sp, ecx, (uint64_t)(uintptr_t)pe2_teb);
+    int g = pe2_guest_enter();
+    long double r = pe2_call_game_fp(neu, args, n, sp, ecx, (uint64_t)(uintptr_t)pe2_teb);
+    pe2_guest_leave(g);
+    return r;
 }
 
 #ifdef __aarch64__
@@ -918,8 +938,10 @@ void pe2_run(const char *exe) {
     pe2_exe_base = r->desc->base;                   /* GetModuleHandle(NULL) is used while DLLs initialize */
     uint32_t base = load_module(exe);
     module *m = mod_by_base(base);
+    int g = pe2_guest_enter();
     uint64_t rc = pe2_call_game(code_at(base + m->entry_rva), 0, 0, rd32(pe2_teb + TEB_STACKTOP) - 64,
                                 0, (uint64_t)(uintptr_t)pe2_teb);
+    pe2_guest_leave(g);
     /* the entry point came back (WinMain returned): the process ends with no ExitProcess, so say it */
     if (getenv("PE2_TRACE")) { fprintf(stderr, "pe2: %s's entry point returned %u\n", exe, (uint32_t)rc); fflush(stderr); }
 }

@@ -43,8 +43,19 @@ static uint64_t ed_open(void) { return m32_plug_open(ph_sh, (int)ph_sh->ed_w, (i
 int m32_plugin_host(void) {
     if (getenv("M32_SERVE")) ph_log_to_file();
     ph = (ph_platform){call, call_fp, alloc, lo_free, NULL, ed_open, m32_plug_opened, m32_plug_close, m32_plug_input, m32_plug_place, m32_plug_pump};
+#ifdef __aarch64__
+    ph.base = (uint8_t *)P(0);   /* the plug-in's addresses are offsets in the 4 GB window (runtime/arm64/glue.c) */
+#endif
     uint32_t entry = m32_export_addr("_VSTPluginMain"); if (!entry) entry = m32_export_addr("_main_macho");
-    if (!entry) { fprintf(stderr, "vst: the bundle has no VSTPluginMain\n"); return 1; }
+    if (!entry) {   /* an Audio Unit: its Component Manager entry, <Name>Entry (au.m) */
+        extern int m32_au_host(uint32_t, uint64_t (*)(uint32_t, const uint32_t *, uint32_t), float (*)(uint32_t, const uint32_t *, uint32_t),
+                               uint64_t (*)(void), void (*)(int, int), void (*)(void), void (*)(const pipc_input *), void (*)(int, int), void (*)(void));
+        for (const m32_export *x = m32_modules[0]->exports; x < m32_modules[0]->exports + m32_modules[0]->nexports; x++) {
+            size_t l = strlen(x->name);
+            if (l > 6 && !strcmp(x->name + l - 5, "Entry")) return m32_au_host((uint32_t)x->addr, call, call_fp, ed_open, m32_plug_opened, m32_plug_close, m32_plug_input, m32_plug_place, m32_plug_pump);
+        }
+        fprintf(stderr, "vst: the bundle has no VSTPluginMain and no Audio Unit entry\n"); return 1;
+    }
     uint32_t master = m32_native_addr("_m32_audio_master");
     uint32_t ae = (uint32_t)m32_call(entry, &master, 1);
     if (getenv("M32_TRACE")) fprintf(stderr, "vst helper: AEffect %#x\n", ae);

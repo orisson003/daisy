@@ -1,0 +1,8 @@
+# tests/regress13/sidecars.list: settings for corpus inputs that this checkout knows, added to each input's own
+# sidecar (<input>.regress) by run.sh. Fields, separated by ";":  <category ERE> ; <ERE on the input's name> ; <line>
+# A line is any sidecar setting (evidence, env, the run's time limit, keys, shot, arch, stop). One line per setting.
+# Blob Wars (SDL 2 through the Mac's SDL): the Linux layer says it is still running and how many windows it has on
+# screen (DAISY_LX_ALIVE, linux/lx_common.c); the game drew its window when one is on screen.
+deb|linux|linux-a64 ; [Bb]lob.?[Ww]ars ; env DAISY_LX_ALIVE=15
+deb|linux|linux-a64 ; [Bb]lob.?[Ww]ars ; evidence ^lx: ALIVE after 15 s, [1-9][0-9]* windows? on screen
+deb|linux|linux-a64 ; [Bb]lob.?[Ww]ars ; timeout 40

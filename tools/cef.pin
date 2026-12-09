@@ -1,0 +1,972 @@
+{
+ "majors": {
+  "100": {
+   "arm64": {
+    "name": "cef_binary_100.0.24+g0783cf8+chromium-100.0.4896.127_macosarm64_minimal.tar.bz2",
+    "sha1": "798a8f9bb136b608ad52dbacdcff0765835707f6",
+    "size": 93457628,
+    "version": "100.0.24+g0783cf8+chromium-100.0.4896.127"
+   },
+   "x86_64": {
+    "name": "cef_binary_100.0.24+g0783cf8+chromium-100.0.4896.127_macosx64_minimal.tar.bz2",
+    "sha1": "e89b5b9d81676c5e68eddeea77b6d66de7d1642e",
+    "size": 93575763,
+    "version": "100.0.24+g0783cf8+chromium-100.0.4896.127"
+   }
+  },
+  "101": {
+   "arm64": {
+    "name": "cef_binary_101.0.18+g367b4a0+chromium-101.0.4951.67_macosarm64_minimal.tar.bz2",
+    "sha1": "75f5ab63b87a58ec4b7c6761382a311dfe156d1b",
+    "size": 94828359,
+    "version": "101.0.18+g367b4a0+chromium-101.0.4951.67"
+   },
+   "x86_64": {
+    "name": "cef_binary_101.0.18+g367b4a0+chromium-101.0.4951.67_macosx64_minimal.tar.bz2",
+    "sha1": "d3164a94e8d8f0b34fcdc684d31fd4ce5b7c0f52",
+    "size": 95020500,
+    "version": "101.0.18+g367b4a0+chromium-101.0.4951.67"
+   }
+  },
+  "102": {
+   "arm64": {
+    "name": "cef_binary_102.0.10+gf249b2e+chromium-102.0.5005.115_macosarm64_minimal.tar.bz2",
+    "sha1": "d447b26e26e47d78ba9d43284fb2b5673bb4978d",
+    "size": 90211018,
+    "version": "102.0.10+gf249b2e+chromium-102.0.5005.115"
+   },
+   "x86_64": {
+    "name": "cef_binary_102.0.10+gf249b2e+chromium-102.0.5005.115_macosx64_minimal.tar.bz2",
+    "sha1": "f0f4e970a7312267315c43a064c830ea5d790896",
+    "size": 94632839,
+    "version": "102.0.10+gf249b2e+chromium-102.0.5005.115"
+   }
+  },
+  "103": {
+   "arm64": {
+    "name": "cef_binary_103.0.12+g8eb56c7+chromium-103.0.5060.134_macosarm64_minimal.tar.bz2",
+    "sha1": "38c009360955d100a7ce25e9905b2db2ad39173b",
+    "size": 90940204,
+    "version": "103.0.12+g8eb56c7+chromium-103.0.5060.134"
+   },
+   "x86_64": {
+    "name": "cef_binary_103.0.12+g8eb56c7+chromium-103.0.5060.134_macosx64_minimal.tar.bz2",
+    "sha1": "742e0986122692423637dd6aac7043e1401f75d9",
+    "size": 95396635,
+    "version": "103.0.12+g8eb56c7+chromium-103.0.5060.134"
+   }
+  },
+  "104": {
+   "arm64": {
+    "name": "cef_binary_104.4.26+g4180781+chromium-104.0.5112.102_macosarm64_minimal.tar.bz2",
+    "sha1": "ba660072f94badde3ef2633821912d239096eb6a",
+    "size": 92098501,
+    "version": "104.4.26+g4180781+chromium-104.0.5112.102"
+   },
+   "x86_64": {
+    "name": "cef_binary_104.4.26+g4180781+chromium-104.0.5112.102_macosx64_minimal.tar.bz2",
+    "sha1": "0725363650053e7dfe9dbe2547c29b926850aff8",
+    "size": 96354218,
+    "version": "104.4.26+g4180781+chromium-104.0.5112.102"
+   }
+  },
+  "105": {
+   "arm64": {
+    "name": "cef_binary_105.3.39+g2ec21f9+chromium-105.0.5195.127_macosarm64_minimal.tar.bz2",
+    "sha1": "5b969c77072fb4dda5ae8df25ef963ca6654602a",
+    "size": 93381466,
+    "version": "105.3.39+g2ec21f9+chromium-105.0.5195.127"
+   },
+   "x86_64": {
+    "name": "cef_binary_105.3.39+g2ec21f9+chromium-105.0.5195.127_macosx64_minimal.tar.bz2",
+    "sha1": "01a13583ef8c20b2857560564ba34a2579fe1685",
+    "size": 95869269,
+    "version": "105.3.39+g2ec21f9+chromium-105.0.5195.127"
+   }
+  },
+  "106": {
+   "arm64": {
+    "name": "cef_binary_106.1.1+g5891c70+chromium-106.0.5249.119_macosarm64_minimal.tar.bz2",
+    "sha1": "794986d5ca1eb6a9d45e22c1e98a93731c747d0c",
+    "size": 94054480,
+    "version": "106.1.1+g5891c70+chromium-106.0.5249.119"
+   },
+   "x86_64": {
+    "name": "cef_binary_106.1.1+g5891c70+chromium-106.0.5249.119_macosx64_minimal.tar.bz2",
+    "sha1": "cf2de32f426f3d3021f164777d46f8d278267fa2",
+    "size": 97155969,
+    "version": "106.1.1+g5891c70+chromium-106.0.5249.119"
+   }
+  },
+  "107": {
+   "arm64": {
+    "name": "cef_binary_107.1.12+g65b79a6+chromium-107.0.5304.122_macosarm64_minimal.tar.bz2",
+    "sha1": "de7eaade4b0bf52487a5fdc842d1c4ed339f3496",
+    "size": 94758617,
+    "version": "107.1.12+g65b79a6+chromium-107.0.5304.122"
+   },
+   "x86_64": {
+    "name": "cef_binary_107.1.12+g65b79a6+chromium-107.0.5304.122_macosx64_minimal.tar.bz2",
+    "sha1": "23d3b8c8423ba0d83691c615cc7c300fb5ec76c2",
+    "size": 95756786,
+    "version": "107.1.12+g65b79a6+chromium-107.0.5304.122"
+   }
+  },
+  "108": {
+   "arm64": {
+    "name": "cef_binary_108.4.13+ga98cd4c+chromium-108.0.5359.125_macosarm64_minimal.tar.bz2",
+    "sha1": "1cabdb03d9ca7f7d149e55c7ba8561c64f27fa0c",
+    "size": 94981390,
+    "version": "108.4.13+ga98cd4c+chromium-108.0.5359.125"
+   },
+   "x86_64": {
+    "name": "cef_binary_108.4.13+ga98cd4c+chromium-108.0.5359.125_macosx64_minimal.tar.bz2",
+    "sha1": "b391f3b3361ed08db4a194b85a71a3a4a7a456bd",
+    "size": 97221437,
+    "version": "108.4.13+ga98cd4c+chromium-108.0.5359.125"
+   }
+  },
+  "109": {
+   "arm64": {
+    "name": "cef_binary_109.1.18+gf1c41e4+chromium-109.0.5414.120_macosarm64_minimal.tar.bz2",
+    "sha1": "07add421f40df9f6d5adfddd0fc76a6b3dbefe3c",
+    "size": 92437204,
+    "version": "109.1.18+gf1c41e4+chromium-109.0.5414.120"
+   },
+   "x86_64": {
+    "name": "cef_binary_109.1.18+gf1c41e4+chromium-109.0.5414.120_macosx64_minimal.tar.bz2",
+    "sha1": "c98f3d6dc288d851ba2a4bf36b69567022474dac",
+    "size": 96750009,
+    "version": "109.1.18+gf1c41e4+chromium-109.0.5414.120"
+   }
+  },
+  "110": {
+   "arm64": {
+    "name": "cef_binary_110.0.32+g291f1df+chromium-110.0.5481.180_macosarm64_minimal.tar.bz2",
+    "sha1": "1a17f4e25e01ddd66652dab30401f60e56a8f52d",
+    "size": 92728217,
+    "version": "110.0.32+g291f1df+chromium-110.0.5481.180"
+   },
+   "x86_64": {
+    "name": "cef_binary_110.0.32+g291f1df+chromium-110.0.5481.180_macosx64_minimal.tar.bz2",
+    "sha1": "c6966e83531f36a658acf02269580bf1fd992eb3",
+    "size": 96924327,
+    "version": "110.0.32+g291f1df+chromium-110.0.5481.180"
+   }
+  },
+  "111": {
+   "arm64": {
+    "name": "cef_binary_111.2.7+gebf5d6a+chromium-111.0.5563.148_macosarm64_minimal.tar.bz2",
+    "sha1": "6aea2708ac5961e43740062adc9efda284f9f8d1",
+    "size": 93263982,
+    "version": "111.2.7+gebf5d6a+chromium-111.0.5563.148"
+   },
+   "x86_64": {
+    "name": "cef_binary_111.2.7+gebf5d6a+chromium-111.0.5563.148_macosx64_minimal.tar.bz2",
+    "sha1": "68341f73ed71df25111c86cdba43779d26414dcb",
+    "size": 97252736,
+    "version": "111.2.7+gebf5d6a+chromium-111.0.5563.148"
+   }
+  },
+  "112": {
+   "arm64": {
+    "name": "cef_binary_112.3.0+gb09c4ca+chromium-112.0.5615.165_macosarm64_minimal.tar.bz2",
+    "sha1": "97e064f35f9a6c375366584738fb5d1ef7e53017",
+    "size": 93441435,
+    "version": "112.3.0+gb09c4ca+chromium-112.0.5615.165"
+   },
+   "x86_64": {
+    "name": "cef_binary_112.3.0+gb09c4ca+chromium-112.0.5615.165_macosx64_minimal.tar.bz2",
+    "sha1": "5a446862d2fe329f2d8079dac83aea489a18a961",
+    "size": 97050761,
+    "version": "112.3.0+gb09c4ca+chromium-112.0.5615.165"
+   }
+  },
+  "113": {
+   "arm64": {
+    "name": "cef_binary_113.3.5+g0b33855+chromium-113.0.5672.129_macosarm64_minimal.tar.bz2",
+    "sha1": "c1ca67e4df5ceaaf29c98e2d2177fd8821d51ad8",
+    "size": 93704774,
+    "version": "113.3.5+g0b33855+chromium-113.0.5672.129"
+   },
+   "x86_64": {
+    "name": "cef_binary_113.3.5+g0b33855+chromium-113.0.5672.129_macosx64_minimal.tar.bz2",
+    "sha1": "def3d93499aa06be6293984002d91f3098c748b1",
+    "size": 97589124,
+    "version": "113.3.5+g0b33855+chromium-113.0.5672.129"
+   }
+  },
+  "114": {
+   "arm64": {
+    "name": "cef_binary_114.2.12+g7c09f21+chromium-114.0.5735.199_macosarm64_minimal.tar.bz2",
+    "sha1": "2704a251b25f9a37c6f0af385e735fb724fe8772",
+    "size": 93586115,
+    "version": "114.2.12+g7c09f21+chromium-114.0.5735.199"
+   },
+   "x86_64": {
+    "name": "cef_binary_114.2.13+g6792e13+chromium-114.0.5735.200_macosx64_minimal.tar.bz2",
+    "sha1": "8bc31e5bb078e2cf517ef16ac17e7be4dd0eda8f",
+    "size": 97401150,
+    "version": "114.2.13+g6792e13+chromium-114.0.5735.200"
+   }
+  },
+  "115": {
+   "arm64": {
+    "name": "cef_binary_115.3.15+g21130e0+chromium-115.0.5790.173_macosarm64_minimal.tar.bz2",
+    "sha1": "f8aee370375a328bf2b6f8d873838716f52fcc4b",
+    "size": 94378390,
+    "version": "115.3.15+g21130e0+chromium-115.0.5790.173"
+   },
+   "x86_64": {
+    "name": "cef_binary_115.3.15+g21130e0+chromium-115.0.5790.173_macosx64_minimal.tar.bz2",
+    "sha1": "5179e157de6fe7337e771793046b52d081ae3342",
+    "size": 98379170,
+    "version": "115.3.15+g21130e0+chromium-115.0.5790.173"
+   }
+  },
+  "116": {
+   "arm64": {
+    "name": "cef_binary_116.0.27+gd8c85ac+chromium-116.0.5845.190_macosarm64_minimal.tar.bz2",
+    "sha1": "8f1f296da1ad24cebd4543e75a6175a9ad502884",
+    "size": 95331429,
+    "version": "116.0.27+gd8c85ac+chromium-116.0.5845.190"
+   },
+   "x86_64": {
+    "name": "cef_binary_116.0.27+gd8c85ac+chromium-116.0.5845.190_macosx64_minimal.tar.bz2",
+    "sha1": "da9f1c4f5c3d0a71e4047452902c7073c52de2b9",
+    "size": 99466025,
+    "version": "116.0.27+gd8c85ac+chromium-116.0.5845.190"
+   }
+  },
+  "117": {
+   "arm64": {
+    "name": "cef_binary_117.2.5+gda4c36a+chromium-117.0.5938.152_macosarm64_minimal.tar.bz2",
+    "sha1": "75177765bb830de955e5c050857c59d09d98a817",
+    "size": 98279546,
+    "version": "117.2.5+gda4c36a+chromium-117.0.5938.152"
+   },
+   "x86_64": {
+    "name": "cef_binary_117.2.5+gda4c36a+chromium-117.0.5938.152_macosx64_minimal.tar.bz2",
+    "sha1": "01c9db6d0b4188b88121583beafd858c1ea00313",
+    "size": 103003604,
+    "version": "117.2.5+gda4c36a+chromium-117.0.5938.152"
+   }
+  },
+  "118": {
+   "arm64": {
+    "name": "cef_binary_118.7.1+g99817d2+chromium-118.0.5993.119_macosarm64_minimal.tar.bz2",
+    "sha1": "67aed308173c0748faa5820479a9813a0f361552",
+    "size": 99158628,
+    "version": "118.7.1+g99817d2+chromium-118.0.5993.119"
+   },
+   "x86_64": {
+    "name": "cef_binary_118.7.1+g99817d2+chromium-118.0.5993.119_macosx64_minimal.tar.bz2",
+    "sha1": "4749832d0e91c9d27b287e1ed16a71acb460b297",
+    "size": 104056168,
+    "version": "118.7.1+g99817d2+chromium-118.0.5993.119"
+   }
+  },
+  "119": {
+   "arm64": {
+    "name": "cef_binary_119.4.7+g55e15c8+chromium-119.0.6045.199_macosarm64_minimal.tar.bz2",
+    "sha1": "085f85d571da20c7e81e53e61a9dead31a54b4bc",
+    "size": 100324997,
+    "version": "119.4.7+g55e15c8+chromium-119.0.6045.199"
+   },
+   "x86_64": {
+    "name": "cef_binary_119.4.7+g55e15c8+chromium-119.0.6045.199_macosx64_minimal.tar.bz2",
+    "sha1": "e0c2690185f6ee9c0c6e191a49d1096a8fc7d664",
+    "size": 105267889,
+    "version": "119.4.7+g55e15c8+chromium-119.0.6045.199"
+   }
+  },
+  "120": {
+   "arm64": {
+    "name": "cef_binary_120.2.7+g4bc6a59+chromium-120.0.6099.234_macosarm64_minimal.tar.bz2",
+    "sha1": "2010e36ca5d3a0d8883fe2113fa69e2de1c1c102",
+    "size": 101425692,
+    "version": "120.2.7+g4bc6a59+chromium-120.0.6099.234"
+   },
+   "x86_64": {
+    "name": "cef_binary_120.2.7+g4bc6a59+chromium-120.0.6099.234_macosx64_minimal.tar.bz2",
+    "sha1": "f75e99528a4be2dad5a01a6658bf90409f197e43",
+    "size": 106712192,
+    "version": "120.2.7+g4bc6a59+chromium-120.0.6099.234"
+   }
+  },
+  "121": {
+   "arm64": {
+    "name": "cef_binary_121.3.15+g4d3b0b4+chromium-121.0.6167.184_macosarm64_minimal.tar.bz2",
+    "sha1": "35cd373c971311f41662a7b9dcd29039de020346",
+    "size": 101856343,
+    "version": "121.3.15+g4d3b0b4+chromium-121.0.6167.184"
+   },
+   "x86_64": {
+    "name": "cef_binary_121.3.15+g4d3b0b4+chromium-121.0.6167.184_macosx64_minimal.tar.bz2",
+    "sha1": "deaf5e8ef08e3625db3e03d45a74a85cdd3339e4",
+    "size": 107265449,
+    "version": "121.3.15+g4d3b0b4+chromium-121.0.6167.184"
+   }
+  },
+  "122": {
+   "arm64": {
+    "name": "cef_binary_122.1.13+gde5b724+chromium-122.0.6261.130_macosarm64_minimal.tar.bz2",
+    "sha1": "b8423b1de17669c7a7ee11c6de468ea7f2bdbcb6",
+    "size": 101730426,
+    "version": "122.1.13+gde5b724+chromium-122.0.6261.130"
+   },
+   "x86_64": {
+    "name": "cef_binary_122.1.13+gde5b724+chromium-122.0.6261.130_macosx64_minimal.tar.bz2",
+    "sha1": "7744271213261037df6c7f590c4ebbcc22761ee5",
+    "size": 106813746,
+    "version": "122.1.13+gde5b724+chromium-122.0.6261.130"
+   }
+  },
+  "123": {
+   "arm64": {
+    "name": "cef_binary_123.0.13+gfc703fb+chromium-123.0.6312.124_macosarm64_minimal.tar.bz2",
+    "sha1": "452269fc0ec42c178df0bae701d15a35d25d6ee3",
+    "size": 102939806,
+    "version": "123.0.13+gfc703fb+chromium-123.0.6312.124"
+   },
+   "x86_64": {
+    "name": "cef_binary_123.0.13+gfc703fb+chromium-123.0.6312.124_macosx64_minimal.tar.bz2",
+    "sha1": "1f5f7f859cc807105c5fda82d4dfe6123a7e089e",
+    "size": 113784163,
+    "version": "123.0.13+gfc703fb+chromium-123.0.6312.124"
+   }
+  },
+  "124": {
+   "arm64": {
+    "name": "cef_binary_124.3.9+g9bd638f+chromium-124.0.6367.207_macosarm64_minimal.tar.bz2",
+    "sha1": "7ff4bf4af6f4e93e3f7641d3b7cd1959c4d2df04",
+    "size": 102952350,
+    "version": "124.3.9+g9bd638f+chromium-124.0.6367.207"
+   },
+   "x86_64": {
+    "name": "cef_binary_124.3.9+g9bd638f+chromium-124.0.6367.207_macosx64_minimal.tar.bz2",
+    "sha1": "624d52113304992014083a77462047ed4c355f1a",
+    "size": 108182466,
+    "version": "124.3.9+g9bd638f+chromium-124.0.6367.207"
+   }
+  },
+  "125": {
+   "arm64": {
+    "name": "cef_binary_125.0.22+gc410c95+chromium-125.0.6422.142_macosarm64_minimal.tar.bz2",
+    "sha1": "da3c58e7b3177c9e49eaef566320d84979ab9ecd",
+    "size": 101574481,
+    "version": "125.0.22+gc410c95+chromium-125.0.6422.142"
+   },
+   "x86_64": {
+    "name": "cef_binary_125.0.22+gc410c95+chromium-125.0.6422.142_macosx64_minimal.tar.bz2",
+    "sha1": "2449a5998a37d4e5e61ccb8171f6453238271afb",
+    "size": 107073052,
+    "version": "125.0.22+gc410c95+chromium-125.0.6422.142"
+   }
+  },
+  "126": {
+   "arm64": {
+    "name": "cef_binary_126.2.18+g3647d39+chromium-126.0.6478.183_macosarm64_minimal.tar.bz2",
+    "sha1": "740ac110ddd4cec6f691024d1b9f3b44a01e4cd9",
+    "size": 102633218,
+    "version": "126.2.18+g3647d39+chromium-126.0.6478.183"
+   },
+   "x86_64": {
+    "name": "cef_binary_126.2.18+g3647d39+chromium-126.0.6478.183_macosx64_minimal.tar.bz2",
+    "sha1": "b791a2a44f792dd7421043ab8279a3b04e136432",
+    "size": 108899581,
+    "version": "126.2.18+g3647d39+chromium-126.0.6478.183"
+   }
+  },
+  "127": {
+   "arm64": {
+    "name": "cef_binary_127.3.5+g114ea2a+chromium-127.0.6533.120_macosarm64_minimal.tar.bz2",
+    "sha1": "c34078f267d0f2a94699facb6d80959f16264fa2",
+    "size": 104896585,
+    "version": "127.3.5+g114ea2a+chromium-127.0.6533.120"
+   },
+   "x86_64": {
+    "name": "cef_binary_127.3.5+g114ea2a+chromium-127.0.6533.120_macosx64_minimal.tar.bz2",
+    "sha1": "e531674331996a9a3f3e6936e2c9b7db3a376fcb",
+    "size": 110781541,
+    "version": "127.3.5+g114ea2a+chromium-127.0.6533.120"
+   }
+  },
+  "128": {
+   "arm64": {
+    "name": "cef_binary_128.4.12+g1d7a1f9+chromium-128.0.6613.138_macosarm64_minimal.tar.bz2",
+    "sha1": "6cb3a0a499a83c5caf7f6d0f1877cc09e47afa39",
+    "size": 106452499,
+    "version": "128.4.12+g1d7a1f9+chromium-128.0.6613.138"
+   },
+   "x86_64": {
+    "name": "cef_binary_128.4.12+g1d7a1f9+chromium-128.0.6613.138_macosx64_minimal.tar.bz2",
+    "sha1": "8a9afaaecda989ece052a56b4323655ff805510c",
+    "size": 111971221,
+    "version": "128.4.12+g1d7a1f9+chromium-128.0.6613.138"
+   }
+  },
+  "129": {
+   "arm64": {
+    "name": "cef_binary_129.0.12+gf09539f+chromium-129.0.6668.101_macosarm64_minimal.tar.bz2",
+    "sha1": "930855e1fa825a0cf7306ce22594b9ac6cbc4d79",
+    "size": 107116739,
+    "version": "129.0.12+gf09539f+chromium-129.0.6668.101"
+   },
+   "x86_64": {
+    "name": "cef_binary_129.0.12+gf09539f+chromium-129.0.6668.101_macosx64_minimal.tar.bz2",
+    "sha1": "5f120b487e424029287881f2293815790f95768f",
+    "size": 113036773,
+    "version": "129.0.12+gf09539f+chromium-129.0.6668.101"
+   }
+  },
+  "130": {
+   "arm64": {
+    "name": "cef_binary_130.1.16+g5a7e5ed+chromium-130.0.6723.117_macosarm64_minimal.tar.bz2",
+    "sha1": "29675465a6313d2bd18a7816a2d28ac3e234b427",
+    "size": 107488311,
+    "version": "130.1.16+g5a7e5ed+chromium-130.0.6723.117"
+   },
+   "x86_64": {
+    "name": "cef_binary_130.1.16+g5a7e5ed+chromium-130.0.6723.117_macosx64_minimal.tar.bz2",
+    "sha1": "1e48a4157172e2f3f93aa1332472a29026021b3a",
+    "size": 111964150,
+    "version": "130.1.16+g5a7e5ed+chromium-130.0.6723.117"
+   }
+  },
+  "131": {
+   "arm64": {
+    "name": "cef_binary_131.4.1+g437feba+chromium-131.0.6778.265_macosarm64_minimal.tar.bz2",
+    "sha1": "8baf23eaf1122db53948002b41e9359f9f8783fd",
+    "size": 107684836,
+    "version": "131.4.1+g437feba+chromium-131.0.6778.265"
+   },
+   "x86_64": {
+    "name": "cef_binary_131.4.1+g437feba+chromium-131.0.6778.265_macosx64_minimal.tar.bz2",
+    "sha1": "09873a425ddf70fe9b7e7d98de467fb96ce1372f",
+    "size": 112429216,
+    "version": "131.4.1+g437feba+chromium-131.0.6778.265"
+   }
+  },
+  "132": {
+   "arm64": {
+    "name": "cef_binary_132.3.2+g4997b2f+chromium-132.0.6834.161_macosarm64_minimal.tar.bz2",
+    "sha1": "d5750fe5bdc46e77e3bfacb992d71c402fcaded5",
+    "size": 107628531,
+    "version": "132.3.2+g4997b2f+chromium-132.0.6834.161"
+   },
+   "x86_64": {
+    "name": "cef_binary_132.3.2+g4997b2f+chromium-132.0.6834.161_macosx64_minimal.tar.bz2",
+    "sha1": "1533ee8d9e7f2861b74d37d50afdc16426ff423f",
+    "size": 111999792,
+    "version": "132.3.2+g4997b2f+chromium-132.0.6834.161"
+   }
+  },
+  "133": {
+   "arm64": {
+    "name": "cef_binary_133.4.8+g99a2ab1+chromium-133.0.6943.142_macosarm64_minimal.tar.bz2",
+    "sha1": "7b3e0a79e90f2e99e7148db5e1c2c7514cb12121",
+    "size": 108690181,
+    "version": "133.4.8+g99a2ab1+chromium-133.0.6943.142"
+   },
+   "x86_64": {
+    "name": "cef_binary_133.4.8+g99a2ab1+chromium-133.0.6943.142_macosx64_minimal.tar.bz2",
+    "sha1": "73ef6c4d0579c4f7b47c6c6caed67d8239fce728",
+    "size": 113505003,
+    "version": "133.4.8+g99a2ab1+chromium-133.0.6943.142"
+   }
+  },
+  "134": {
+   "arm64": {
+    "name": "cef_binary_134.3.11+g7c94248+chromium-134.0.6998.178_macosarm64_minimal.tar.bz2",
+    "sha1": "e01dc60d0d283cab0c5030dc7837c401f274c452",
+    "size": 110309311,
+    "version": "134.3.11+g7c94248+chromium-134.0.6998.178"
+   },
+   "x86_64": {
+    "name": "cef_binary_134.3.11+g7c94248+chromium-134.0.6998.178_macosx64_minimal.tar.bz2",
+    "sha1": "33b2e28e271009359086d368fc94962a2fee2b8e",
+    "size": 115004649,
+    "version": "134.3.11+g7c94248+chromium-134.0.6998.178"
+   }
+  },
+  "135": {
+   "arm64": {
+    "name": "cef_binary_135.0.22+g442c600+chromium-135.0.7049.115_macosarm64_minimal.tar.bz2",
+    "sha1": "45ae50c1e6f805c9d541c572b5a8aae7c3006a6a",
+    "size": 110044410,
+    "version": "135.0.22+g442c600+chromium-135.0.7049.115"
+   },
+   "x86_64": {
+    "name": "cef_binary_135.0.22+g442c600+chromium-135.0.7049.115_macosx64_minimal.tar.bz2",
+    "sha1": "e714a5a9994cf8abd5669a0bf31d57a38b95fa93",
+    "size": 115224752,
+    "version": "135.0.22+g442c600+chromium-135.0.7049.115"
+   }
+  },
+  "136": {
+   "arm64": {
+    "name": "cef_binary_136.1.6+g1ac1b14+chromium-136.0.7103.114_macosarm64_minimal.tar.bz2",
+    "sha1": "0cc391b3ea718454e8be17475bbecaff2e3cbcf0",
+    "size": 111178446,
+    "version": "136.1.6+g1ac1b14+chromium-136.0.7103.114"
+   },
+   "x86_64": {
+    "name": "cef_binary_136.1.6+g1ac1b14+chromium-136.0.7103.114_macosx64_minimal.tar.bz2",
+    "sha1": "68af7787312f0c31d30cbb16984627b6aefe41b1",
+    "size": 115851890,
+    "version": "136.1.6+g1ac1b14+chromium-136.0.7103.114"
+   }
+  },
+  "137": {
+   "arm64": {
+    "name": "cef_binary_137.0.19+g8a1c4ce+chromium-137.0.7151.121_macosarm64_minimal.tar.bz2",
+    "sha1": "196110cdb8df793836ddccbcc200f9bc92a877c4",
+    "size": 112584543,
+    "version": "137.0.19+g8a1c4ce+chromium-137.0.7151.121"
+   },
+   "x86_64": {
+    "name": "cef_binary_137.0.19+g8a1c4ce+chromium-137.0.7151.121_macosx64_minimal.tar.bz2",
+    "sha1": "b99bba40363f28df902b51ab4855147c35269944",
+    "size": 117379843,
+    "version": "137.0.19+g8a1c4ce+chromium-137.0.7151.121"
+   }
+  },
+  "138": {
+   "arm64": {
+    "name": "cef_binary_138.0.62+g6981a09+chromium-138.0.7204.310_macosarm64_minimal.tar.bz2",
+    "sha1": "8becaa2e018681e19490569ccca26e800929596c",
+    "size": 111590221,
+    "version": "138.0.62+g6981a09+chromium-138.0.7204.310"
+   },
+   "x86_64": {
+    "name": "cef_binary_138.0.62+g6981a09+chromium-138.0.7204.310_macosx64_minimal.tar.bz2",
+    "sha1": "d8dc7247e4bc5344ebc76947bd8a32497868d56b",
+    "size": 116447517,
+    "version": "138.0.62+g6981a09+chromium-138.0.7204.310"
+   }
+  },
+  "139": {
+   "arm64": {
+    "name": "cef_binary_139.0.40+g465474a+chromium-139.0.7258.139_macosarm64_minimal.tar.bz2",
+    "sha1": "7c9145c44a1f7d3317f1640d47f514c9de59dc34",
+    "size": 112725123,
+    "version": "139.0.40+g465474a+chromium-139.0.7258.139"
+   },
+   "x86_64": {
+    "name": "cef_binary_139.0.40+g465474a+chromium-139.0.7258.139_macosx64_minimal.tar.bz2",
+    "sha1": "f32426ebb81c20e1b3e32335323150f1c1bd1711",
+    "size": 117867736,
+    "version": "139.0.40+g465474a+chromium-139.0.7258.139"
+   }
+  },
+  "140": {
+   "arm64": {
+    "name": "cef_binary_140.1.20+g49f5d09+chromium-140.0.7339.214_macosarm64_minimal.tar.bz2",
+    "sha1": "33c01b91695daf313a595b52f6f34199d909dabb",
+    "size": 113601618,
+    "version": "140.1.20+g49f5d09+chromium-140.0.7339.214"
+   },
+   "x86_64": {
+    "name": "cef_binary_140.1.20+g49f5d09+chromium-140.0.7339.214_macosx64_minimal.tar.bz2",
+    "sha1": "2aae953eb11d51ab3ca9dae992d6b47d4ec40551",
+    "size": 118588475,
+    "version": "140.1.20+g49f5d09+chromium-140.0.7339.214"
+   }
+  },
+  "141": {
+   "arm64": {
+    "name": "cef_binary_141.0.11+g7e73ac4+chromium-141.0.7390.123_macosarm64_minimal.tar.bz2",
+    "sha1": "8d7c2aa6a794d08ba4a7fb6e0ba602432e87772f",
+    "size": 113538163,
+    "version": "141.0.11+g7e73ac4+chromium-141.0.7390.123"
+   },
+   "x86_64": {
+    "name": "cef_binary_141.0.11+g7e73ac4+chromium-141.0.7390.123_macosx64_minimal.tar.bz2",
+    "sha1": "e94cf781d03269d7396985a496f4d20ac754477f",
+    "size": 118923727,
+    "version": "141.0.11+g7e73ac4+chromium-141.0.7390.123"
+   }
+  },
+  "142": {
+   "arm64": {
+    "name": "cef_binary_142.0.17+g60aac24+chromium-142.0.7444.176_macosarm64_minimal.tar.bz2",
+    "sha1": "8e0b8b3362a893a598b1cd287926de5303c1b42f",
+    "size": 114521848,
+    "version": "142.0.17+g60aac24+chromium-142.0.7444.176"
+   },
+   "x86_64": {
+    "name": "cef_binary_142.0.17+g60aac24+chromium-142.0.7444.176_macosx64_minimal.tar.bz2",
+    "sha1": "74606d3461d9c41094155765419f8e6a85d55f91",
+    "size": 119568020,
+    "version": "142.0.17+g60aac24+chromium-142.0.7444.176"
+   }
+  },
+  "143": {
+   "arm64": {
+    "name": "cef_binary_143.0.14+gdd46a37+chromium-143.0.7499.193_macosarm64_minimal.tar.bz2",
+    "sha1": "8ed061dc1196d8118019af35f0c6af4eeac9da6f",
+    "size": 115114465,
+    "version": "143.0.14+gdd46a37+chromium-143.0.7499.193"
+   },
+   "x86_64": {
+    "name": "cef_binary_143.0.14+gdd46a37+chromium-143.0.7499.193_macosx64_minimal.tar.bz2",
+    "sha1": "a2eabe2361305bb1cd4032db65c4c476bfbd9fe5",
+    "size": 119879710,
+    "version": "143.0.14+gdd46a37+chromium-143.0.7499.193"
+   }
+  },
+  "144": {
+   "arm64": {
+    "name": "cef_binary_144.0.36+g78619fd+chromium-144.0.7559.264_macosarm64_minimal.tar.bz2",
+    "sha1": "cb26bbb35fbaa72c66ce8ab50a816475ee7bdf1a",
+    "size": 115545425,
+    "version": "144.0.36+g78619fd+chromium-144.0.7559.264"
+   },
+   "x86_64": {
+    "name": "cef_binary_144.0.36+g78619fd+chromium-144.0.7559.264_macosx64_minimal.tar.bz2",
+    "sha1": "e4463d5cfce5cb75f54f99343e63fd9acfef1eea",
+    "size": 120243147,
+    "version": "144.0.36+g78619fd+chromium-144.0.7559.264"
+   }
+  },
+  "145": {
+   "arm64": {
+    "name": "cef_binary_145.0.28+g51162e8+chromium-145.0.7632.160_macosarm64_minimal.tar.bz2",
+    "sha1": "5c0f07642b66fcc4fb47c169a4879c37455c1966",
+    "size": 117250045,
+    "version": "145.0.28+g51162e8+chromium-145.0.7632.160"
+   },
+   "x86_64": {
+    "name": "cef_binary_145.0.28+g51162e8+chromium-145.0.7632.160_macosx64_minimal.tar.bz2",
+    "sha1": "4d9a5043f400d6e80f1a4e824ee16e197c198859",
+    "size": 122488659,
+    "version": "145.0.28+g51162e8+chromium-145.0.7632.160"
+   }
+  },
+  "146": {
+   "arm64": {
+    "name": "cef_binary_146.0.12+g6214c8e+chromium-146.0.7680.179_macosarm64_minimal.tar.bz2",
+    "sha1": "c39b923b1af6790a869941d74e7c60b7ed51d0c4",
+    "size": 124036653,
+    "version": "146.0.12+g6214c8e+chromium-146.0.7680.179"
+   },
+   "x86_64": {
+    "name": "cef_binary_146.0.12+g6214c8e+chromium-146.0.7680.179_macosx64_minimal.tar.bz2",
+    "sha1": "978238972bbf1707826bb634c4b4f2775a63968e",
+    "size": 129218367,
+    "version": "146.0.12+g6214c8e+chromium-146.0.7680.179"
+   }
+  },
+  "147": {
+   "arm64": {
+    "name": "cef_binary_147.0.14+g76d2442+chromium-147.0.7727.138_macosarm64_minimal.tar.bz2",
+    "sha1": "8d5858d9a6daffb7bcbe7586271f1c2b08cb3976",
+    "size": 120340540,
+    "version": "147.0.14+g76d2442+chromium-147.0.7727.138"
+   },
+   "x86_64": {
+    "name": "cef_binary_147.0.14+g76d2442+chromium-147.0.7727.138_macosx64_minimal.tar.bz2",
+    "sha1": "9c54222cf1352060e518b9ed212faf4acd7d85ae",
+    "size": 125748439,
+    "version": "147.0.14+g76d2442+chromium-147.0.7727.138"
+   }
+  },
+  "148": {
+   "arm64": {
+    "name": "cef_binary_148.0.10+g7ee53f5+chromium-148.0.7778.218_macosarm64_minimal.tar.bz2",
+    "sha1": "f071b9ce7629434c5315d283e8ff1834503fc740",
+    "size": 121921727,
+    "version": "148.0.10+g7ee53f5+chromium-148.0.7778.218"
+   },
+   "x86_64": {
+    "name": "cef_binary_148.0.10+g7ee53f5+chromium-148.0.7778.218_macosx64_minimal.tar.bz2",
+    "sha1": "56594d7af160124dcea406cda2c8a8b98b49b7f5",
+    "size": 127307691,
+    "version": "148.0.10+g7ee53f5+chromium-148.0.7778.218"
+   }
+  },
+  "149": {
+   "arm64": {
+    "name": "cef_binary_149.0.6+g0d0eeb6+chromium-149.0.7827.201_macosarm64_minimal.tar.bz2",
+    "sha1": "c8defef52974eb8fe01f556f16efd7f51c7b5972",
+    "size": 122897374,
+    "version": "149.0.6+g0d0eeb6+chromium-149.0.7827.201"
+   },
+   "x86_64": {
+    "name": "cef_binary_149.0.6+g0d0eeb6+chromium-149.0.7827.201_macosx64_minimal.tar.bz2",
+    "sha1": "13f1397fec50641e854f3f302b9889bf6ebee1fd",
+    "size": 128707353,
+    "version": "149.0.6+g0d0eeb6+chromium-149.0.7827.201"
+   }
+  },
+  "150": {
+   "arm64": {
+    "name": "cef_binary_150.0.21+ga61e9a5+chromium-150.0.7871.255_macosarm64_minimal.tar.bz2",
+    "sha1": "4057b6558bc83c93eb955b6983e00ef6361a0ffc",
+    "size": 124514515,
+    "version": "150.0.21+ga61e9a5+chromium-150.0.7871.255"
+   },
+   "x86_64": {
+    "name": "cef_binary_150.0.21+ga61e9a5+chromium-150.0.7871.255_macosx64_minimal.tar.bz2",
+    "sha1": "6a76dc19c34b7858ba409dc2fa017cb9a2dcd27b",
+    "size": 130710406,
+    "version": "150.0.21+ga61e9a5+chromium-150.0.7871.255"
+   }
+  },
+  "151": {
+   "arm64": {
+    "name": "cef_binary_151.3.24+g2384915+chromium-151.0.7922.174_macosarm64_minimal.tar.bz2",
+    "sha1": "82af2c0cadaafc4ad057f54c14cb3791cc139852",
+    "size": 130984661,
+    "version": "151.3.24+g2384915+chromium-151.0.7922.174"
+   },
+   "x86_64": {
+    "name": "cef_binary_151.3.24+g2384915+chromium-151.0.7922.174_macosx64_minimal.tar.bz2",
+    "sha1": "0e3e0fcc35eeb13a8938763049845a8294cf34b9",
+    "size": 136754636,
+    "version": "151.3.24+g2384915+chromium-151.0.7922.174"
+   }
+  },
+  "152": {
+   "arm64": {
+    "name": "cef_binary_152.0.12+ge1f344f+chromium-152.0.7977.152_macosarm64_minimal.tar.bz2",
+    "sha1": "cc63672e602a72794ae2b487be06b253677a1b94",
+    "size": 131103946,
+    "version": "152.0.12+ge1f344f+chromium-152.0.7977.152"
+   },
+   "x86_64": {
+    "name": "cef_binary_152.0.12+ge1f344f+chromium-152.0.7977.152_macosx64_minimal.tar.bz2",
+    "sha1": "62ec6163c864e6913377fc5de277d5a6152948c0",
+    "size": 137161325,
+    "version": "152.0.12+ge1f344f+chromium-152.0.7977.152"
+   }
+  },
+  "154": {
+   "arm64": {
+    "name": "cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_macosarm64_minimal.tar.bz2",
+    "sha1": "b7081f6609e5edccf07be96b5d7977329fbe1bdf",
+    "size": 132210884,
+    "version": "154.0.34+g14c5a08+chromium-154.0.8037.98"
+   },
+   "x86_64": {
+    "name": "cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_macosx64_minimal.tar.bz2",
+    "sha1": "51d90349e24360b8e0daecc2d026ad150c620db5",
+    "size": 138623289,
+    "version": "154.0.34+g14c5a08+chromium-154.0.8037.98"
+   }
+  },
+  "156": {
+   "arm64": {
+    "name": "cef_binary_156.0.34+g69a489b+chromium-156.0.8078.129_macosarm64_minimal.tar.xz",
+    "sha1": "6403eee9228056869299b493835e4db73e30bcfa",
+    "size": 105560236,
+    "version": "156.0.34+g69a489b+chromium-156.0.8078.129"
+   },
+   "x86_64": {
+    "name": "cef_binary_156.0.34+g69a489b+chromium-156.0.8078.129_macosx64_minimal.tar.xz",
+    "sha1": "16601020841a212343a7f0f2d0ee7d9f4e3d6f07",
+    "size": 117426628,
+    "version": "156.0.34+g69a489b+chromium-156.0.8078.129"
+   }
+  },
+  "158": {
+   "arm64": {
+    "name": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_macosarm64_minimal.tar.bz2",
+    "sha1": "065a3f6ef3b792f634a000043e66904435a40b9f",
+    "size": 140860980,
+    "version": "158.0.7+g8900448+chromium-158.0.8127.108"
+   },
+   "x86_64": {
+    "name": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_macosx64_minimal.tar.bz2",
+    "sha1": "7bbdda4e68b311ad5b62aa163b64e3afbfd870c1",
+    "size": 149281486,
+    "version": "158.0.7+g8900448+chromium-158.0.8127.108"
+   }
+  },
+  "87": {
+   "arm64": {
+    "name": "cef_binary_87.1.14+ga29e9a3+chromium-87.0.4280.141_macosarm64_minimal.tar.bz2",
+    "sha1": "3fb286ff72e2d96d6e67284dd32b27ec37629011",
+    "size": 91222948,
+    "version": "87.1.14+ga29e9a3+chromium-87.0.4280.141"
+   },
+   "x86_64": {
+    "name": "cef_binary_87.1.14+ga29e9a3+chromium-87.0.4280.141_macosx64_minimal.tar.bz2",
+    "sha1": "44951ede5841e9794026df2ae048216250f079ce",
+    "size": 89404681,
+    "version": "87.1.14+ga29e9a3+chromium-87.0.4280.141"
+   }
+  },
+  "88": {
+   "arm64": {
+    "name": "cef_binary_88.2.9+g5c8711a+chromium-88.0.4324.182_macosarm64_minimal.tar.bz2",
+    "sha1": "a6dab8c3e2822fa1ef30f9de983dad16f8bfb749",
+    "size": 92400916,
+    "version": "88.2.9+g5c8711a+chromium-88.0.4324.182"
+   },
+   "x86_64": {
+    "name": "cef_binary_88.2.9+g5c8711a+chromium-88.0.4324.182_macosx64_minimal.tar.bz2",
+    "sha1": "229cb2e3410a3ac6e2bc86c911f194277a4966a0",
+    "size": 90260408,
+    "version": "88.2.9+g5c8711a+chromium-88.0.4324.182"
+   }
+  },
+  "89": {
+   "arm64": {
+    "name": "cef_binary_89.0.18+gb36241d+chromium-89.0.4389.114_macosarm64_minimal.tar.bz2",
+    "sha1": "3a6e9cc8a13bd96fabf5efa9e30819e2b4068e62",
+    "size": 94076248,
+    "version": "89.0.18+gb36241d+chromium-89.0.4389.114"
+   },
+   "x86_64": {
+    "name": "cef_binary_89.0.18+gb36241d+chromium-89.0.4389.114_macosx64_minimal.tar.bz2",
+    "sha1": "632890424ceaadb85adcdcb3fae027188a73c451",
+    "size": 92353608,
+    "version": "89.0.18+gb36241d+chromium-89.0.4389.114"
+   }
+  },
+  "90": {
+   "arm64": {
+    "name": "cef_binary_90.6.7+g19ba721+chromium-90.0.4430.212_macosarm64_minimal.tar.bz2",
+    "sha1": "b09d3be60a3473e69e6b1f36bba5af5301e27542",
+    "size": 91391519,
+    "version": "90.6.7+g19ba721+chromium-90.0.4430.212"
+   },
+   "x86_64": {
+    "name": "cef_binary_90.6.7+g19ba721+chromium-90.0.4430.212_macosx64_minimal.tar.bz2",
+    "sha1": "a7450a3cc2d11e85f84c58d5428a763968d72eee",
+    "size": 89868934,
+    "version": "90.6.7+g19ba721+chromium-90.0.4430.212"
+   }
+  },
+  "91": {
+   "arm64": {
+    "name": "cef_binary_91.1.22+gc67b5dd+chromium-91.0.4472.124_macosarm64_minimal.tar.bz2",
+    "sha1": "587eb860e0ae16a134a7ff0bb25c5a3078cdc607",
+    "size": 91427123,
+    "version": "91.1.22+gc67b5dd+chromium-91.0.4472.124"
+   },
+   "x86_64": {
+    "name": "cef_binary_91.1.23+g04c8d56+chromium-91.0.4472.164_macosx64_minimal.tar.bz2",
+    "sha1": "38f0587a4bcba99da17f8150c5b2e88aa0479056",
+    "size": 90343120,
+    "version": "91.1.23+g04c8d56+chromium-91.0.4472.164"
+   }
+  },
+  "92": {
+   "arm64": {
+    "name": "cef_binary_92.0.26+g9d87c1f+chromium-92.0.4515.159_macosarm64_minimal.tar.bz2",
+    "sha1": "a5c1e881a177a06809f869838f030e0606529882",
+    "size": 92528881,
+    "version": "92.0.26+g9d87c1f+chromium-92.0.4515.159"
+   },
+   "x86_64": {
+    "name": "cef_binary_92.0.27+g274abcf+chromium-92.0.4515.159_macosx64_minimal.tar.bz2",
+    "sha1": "cc8ca700ae8468956159ca01d7cde8fbc6e308d6",
+    "size": 91372399,
+    "version": "92.0.27+g274abcf+chromium-92.0.4515.159"
+   }
+  },
+  "93": {
+   "arm64": {
+    "name": "cef_binary_93.1.14+gf38ce34+chromium-93.0.4577.82_macosarm64_minimal.tar.bz2",
+    "sha1": "6ecbd656bf5e8ba597f13a6523fa37f3f70eb666",
+    "size": 93200400,
+    "version": "93.1.14+gf38ce34+chromium-93.0.4577.82"
+   },
+   "x86_64": {
+    "name": "cef_binary_93.1.14+gf38ce34+chromium-93.0.4577.82_macosx64_minimal.tar.bz2",
+    "sha1": "2404724725866ff68ffd22cb5ec2e65ee9ca0fca",
+    "size": 92096453,
+    "version": "93.1.14+gf38ce34+chromium-93.0.4577.82"
+   }
+  },
+  "94": {
+   "arm64": {
+    "name": "cef_binary_94.4.11+gc4d96f0+chromium-94.0.4606.81_macosarm64_minimal.tar.bz2",
+    "sha1": "d6dce20042653d6c2ffb3940fc6fcc77f8c6a9f4",
+    "size": 95066207,
+    "version": "94.4.11+gc4d96f0+chromium-94.0.4606.81"
+   },
+   "x86_64": {
+    "name": "cef_binary_94.4.11+gc4d96f0+chromium-94.0.4606.81_macosx64_minimal.tar.bz2",
+    "sha1": "1d51c84e7575f432379a6bb0af55a6645b3673e0",
+    "size": 94167449,
+    "version": "94.4.11+gc4d96f0+chromium-94.0.4606.81"
+   }
+  },
+  "95": {
+   "arm64": {
+    "name": "cef_binary_95.7.18+g0d6005e+chromium-95.0.4638.69_macosarm64_minimal.tar.bz2",
+    "sha1": "a0512b9d9eecd4191dcc63ecd3d35abd11b99dde",
+    "size": 95841691,
+    "version": "95.7.18+g0d6005e+chromium-95.0.4638.69"
+   },
+   "x86_64": {
+    "name": "cef_binary_95.7.18+g0d6005e+chromium-95.0.4638.69_macosx64_minimal.tar.bz2",
+    "sha1": "dc388075e27ab866e4eddab76411c1cc52466550",
+    "size": 94428805,
+    "version": "95.7.18+g0d6005e+chromium-95.0.4638.69"
+   }
+  },
+  "96": {
+   "arm64": {
+    "name": "cef_binary_96.0.18+gfe551e4+chromium-96.0.4664.110_macosarm64_minimal.tar.bz2",
+    "sha1": "c93c5f942ae6c21f6fe651154135a6edafb81766",
+    "size": 96809533,
+    "version": "96.0.18+gfe551e4+chromium-96.0.4664.110"
+   },
+   "x86_64": {
+    "name": "cef_binary_96.0.18+gfe551e4+chromium-96.0.4664.110_macosx64_minimal.tar.bz2",
+    "sha1": "74b79e69a85ac88990ff0819285bf39335cb26a9",
+    "size": 95142078,
+    "version": "96.0.18+gfe551e4+chromium-96.0.4664.110"
+   }
+  },
+  "97": {
+   "arm64": {
+    "name": "cef_binary_97.1.9+ga00bca5+chromium-97.0.4692.99_macosarm64_minimal.tar.bz2",
+    "sha1": "0b291884fbbfa44e857577572feac984db936d98",
+    "size": 97172961,
+    "version": "97.1.9+ga00bca5+chromium-97.0.4692.99"
+   },
+   "x86_64": {
+    "name": "cef_binary_97.1.9+ga00bca5+chromium-97.0.4692.99_macosx64_minimal.tar.bz2",
+    "sha1": "5bf054ec0ae8d81a1cafe960e03f6aa1cf6bf8f1",
+    "size": 95597800,
+    "version": "97.1.9+ga00bca5+chromium-97.0.4692.99"
+   }
+  },
+  "98": {
+   "arm64": {
+    "name": "cef_binary_98.2.1+g29d6e22+chromium-98.0.4758.109_macosarm64_minimal.tar.bz2",
+    "sha1": "742100a411aec891cebfb6cf751969869c175d91",
+    "size": 92715753,
+    "version": "98.2.1+g29d6e22+chromium-98.0.4758.109"
+   },
+   "x86_64": {
+    "name": "cef_binary_98.2.1+g29d6e22+chromium-98.0.4758.109_macosx64_minimal.tar.bz2",
+    "sha1": "016b9a5276ff4168be396ab1e281d5a72d8964cb",
+    "size": 92766415,
+    "version": "98.2.1+g29d6e22+chromium-98.0.4758.109"
+   }
+  },
+  "99": {
+   "arm64": {
+    "name": "cef_binary_99.2.15+g71e9523+chromium-99.0.4844.84_macosarm64_minimal.tar.bz2",
+    "sha1": "1f9b327c9d91658bee68157cce4b4e1157a7e99b",
+    "size": 92577128,
+    "version": "99.2.15+g71e9523+chromium-99.0.4844.84"
+   },
+   "x86_64": {
+    "name": "cef_binary_99.2.15+g71e9523+chromium-99.0.4844.84_macosx64_minimal.tar.bz2",
+    "sha1": "7a337de2e19cd7812f20af4cc9117bb4bcc3e0fd",
+    "size": 92518249,
+    "version": "99.2.15+g71e9523+chromium-99.0.4844.84"
+   }
+  }
+ },
+ "note": "newest stable minimal distribution per major, macOS arm64 and x86_64; SHA-1 and size as CEF publishes them",
+ "source": "https://cef-builds.spotifycdn.com/index.json"
+}

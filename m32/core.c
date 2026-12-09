@@ -4,6 +4,7 @@
    Shares the call glue (runtime/glue.s) and the low-memory allocator (runtime/lowheap.c) with the Windows runtime. */
 #include "m32.h"
 #include <errno.h>
+#include <sys/mman.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #include <mach-o/dyld.h>
@@ -15,8 +16,19 @@
 
 __thread uint8_t *pe2_teb;
 uint32_t pe2_argbytes[8192];            /* all zero: every native here is called the C way (caller removes arguments) */
-extern uint8_t pe2_native_tab[], pe2_missing_tab[];
 extern uint64_t pe2_call_game(uint64_t newaddr, const uint32_t *args, uint32_t nargs, uint64_t stacktop, uint64_t table, uint64_t teb);
+#ifdef __aarch64__
+/* Apple silicon: the images are lifted to C (pe2mac/lift_a64.py) and run in the 4 GB window (runtime/arm64/glue.c).
+   Natives and missing functions are the window's stub addresses the dispatcher calls; code addresses stay original. */
+#define NATIVE_AT(i)  (PE2_STUBS + 16u * (i))
+#define MISSING_AT(i) (PE2_STUBS + 0x40000u + 16u * (i))
+extern long double a64_call_game_fp(uint64_t, const uint32_t *, uint32_t, uint64_t, uint64_t, uint64_t);
+#define m32_call_game_fp a64_call_game_fp
+#else
+extern uint8_t pe2_native_tab[], pe2_missing_tab[];
+#define NATIVE_AT(i)  A32(pe2_native_tab + 16 * (i))
+#define MISSING_AT(i) A32(pe2_missing_tab + 16 * (i))
+#endif
 
 static const pe2_native *g_nat; static uint32_t g_nnat;
 static const char *g_missing[4096]; static uint32_t g_nmissing;
@@ -28,7 +40,12 @@ uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
     if (getenv("M32_TRACE")) fprintf(stderr, "m32: %s(%#x, %#x, %#x)\n", g_nat[idx].name, args[0], args[1], args[2]);
     return g_nat[idx].fn(args);
 }
-void pe2_missing_c(uint32_t idx) { m32_fatal("the program called %s, which is not implemented", idx < g_nmissing ? g_missing[idx] : "?"); }
+#ifdef __aarch64__
+uint64_t
+#else
+void
+#endif
+pe2_missing_c(uint32_t idx) { m32_fatal("the program called %s, which is not implemented", idx < g_nmissing ? g_missing[idx] : "?"); }
 void m32_bad_target(uint32_t a) { m32_fatal("jump to %#x, which is not code this program was rewritten with", a); }
 
 /* a function the program imports: the address of its entry stub (below 4 GB, so it fits a 32-bit pointer slot) */
@@ -37,13 +54,13 @@ static uint32_t native_addr(const char *sym) {
     char *v = strchr(n, '$'); if (v) *v = 0;                 /* name$UNIX2003 and the like: a variant of the same function */
     if (strstr(sym, "$INODE64")) {                            /* except the 64-bit file number variant: its structures differ */
         char n64[160]; snprintf(n64, sizeof n64, "%s_INODE64", n);
-        for (uint32_t i = 0; i < g_nnat; i++) if (!strcmp(g_nat[i].name, n64)) return A32(pe2_native_tab + 16 * i);
+        for (uint32_t i = 0; i < g_nnat; i++) if (!strcmp(g_nat[i].name, n64)) return NATIVE_AT(i);
     }
-    for (uint32_t i = 0; i < g_nnat; i++) if (!strcmp(g_nat[i].name, n)) return A32(pe2_native_tab + 16 * i);
+    for (uint32_t i = 0; i < g_nnat; i++) if (!strcmp(g_nat[i].name, n)) return NATIVE_AT(i);
     for (const m32_mod *const *m = m32_modules; *m; m++)          /* another rewritten image of the program offers it */
         for (uint64_t i = 0; i < (*m)->nexports; i++) if (!strcmp((*m)->exports[i].name, sym)) return (uint32_t)(*m)->exports[i].addr;
     if (g_nmissing >= 4096) m32_fatal("too many missing imports");
-    g_missing[g_nmissing] = sym; return A32(pe2_missing_tab + 16 * g_nmissing++);
+    g_missing[g_nmissing] = sym; return MISSING_AT(g_nmissing++);
 }
 
 uint32_t m32_native_addr(const char *sym) { return native_addr(sym); }
@@ -77,6 +94,9 @@ static int have_native(const char *sym) {
 }
 
 uint64_t m32_code(uint32_t orig) {
+#ifdef __aarch64__
+    return orig;                                   /* lifted code is found by its original address (the block map) */
+#endif
     for (const m32_mod *const *m = m32_modules; *m; m++)
         if (orig >= (*m)->lo && orig < (*m)->hi) { uint32_t n = (*m)->map[orig - (*m)->lo]; if (n) return (uint64_t)(uintptr_t)((*m)->text0 + n); }
     if (orig >= 0xa0000000u) return orig;          /* already native: an entry stub */
@@ -88,7 +108,23 @@ typedef struct { uint64_t target, ecx; } fixres;
 /* the glue looks an indirect branch up here first ((orig << 32) | new, by orig >> 2); a Mac program fills nothing in,
    so every lookup misses and asks pe2_fix_target. It must exist: glue.s refers to it (the link failed without it). */
 uint64_t pe2_fixcache[65536] __attribute__((aligned(64)));
+#ifndef __aarch64__
+/* runtime/glue.s calls this before a Windows exception unwinds (return addresses made original for SEH); a Mac
+   program has no SEH, so there is nothing to do (the link failed without it: no old-Mac program built on Intel) */
+void pe2_guestify_c(uint32_t esp) { (void)esp; }
+#endif
+#ifdef __aarch64__
+/* an import stub's original address -> what it is bound to (a native's stub address, or another image's function) */
+static struct { uint32_t at, to; } *g_alias; static uint32_t g_nalias;
+static int alias_cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+#endif
 fixres pe2_fix_target(uint32_t orig, uint64_t from) {
+#ifdef __aarch64__
+    uint32_t lo = 0, hi = g_nalias;
+    while (lo < hi) { uint32_t m = (lo + hi) / 2; if (g_alias[m].at < orig) lo = m + 1; else hi = m; }
+    if (lo < g_nalias && g_alias[lo].at == orig) return (fixres){g_alias[lo].to, 0};
+    (void)from; return (fixres){orig, 0};          /* the dispatcher reports a target with no lifted code */
+#endif
     uint64_t t = m32_code(orig);
     if (!t) { fprintf(stderr, "m32: indirect branch to %#x (from %#llx), which has no rewritten code\n", orig, (unsigned long long)from); fflush(stderr); _exit(73); }
     return (fixres){t, 0};
@@ -167,11 +203,30 @@ int main(int argc, char **argv) {
     if (g_nnat > 8192) m32_fatal("too many natives");
     pe2_teb = m32_new_thread_block(8u << 20);
     for (uint32_t i = 0; i < g_nnat; i++) pe2_argbytes[i] = g_nat[i].argbytes;   /* struct-returning natives pop the hidden pointer */
+#ifdef __aarch64__
+    {   /* each image's segments into the window, at their (build-placed) addresses */
+        uint64_t ns = 0;
+        for (const m32_mod *const *mp = m32_modules; *mp; mp++) {
+            for (uint64_t i = 0; i < (*mp)->nsegs; i++) {
+                const m32_seg *s = &(*mp)->segs[i];
+                /* an old program linked at 0x1000 sits in the window's guard pages (runtime/arm64/glue.c): opened again */
+                if (s->vmaddr < 0x10000u) mprotect(P(s->vmaddr & ~0x3fffu), ((s->vmaddr + s->vmsize + 0x3fffu) & ~0x3fffu) - (s->vmaddr & ~0x3fffu), PROT_READ | PROT_WRITE);
+                if (s->filesize) memcpy(P(s->vmaddr), (*mp)->bytes + s->fileoff, s->filesize < s->vmsize ? s->filesize : s->vmsize);
+            }
+            ns += (*mp)->nstubs;
+        }
+        g_alias = calloc(ns ? ns : 1, sizeof *g_alias);
+    }
+#endif
     m32_libc_init();
     for (const m32_mod *const *mp = m32_modules; *mp; mp++) {
         const m32_mod *m = *mp;
         for (uint64_t i = 0; i < m->nstubs; i++) {
             uint32_t t = is_data(m->stubs[i].name) ? 0 : native_addr(m->stubs[i].name);
+#ifdef __aarch64__
+            if (t) { g_alias[g_nalias].at = (uint32_t)m->stubs[i].addr; g_alias[g_nalias].to = t; g_nalias++; }
+            continue;
+#endif
             *m->stubs[i].slot = t && t < 0xa0000000u ? m32_code(t) : t;   /* a function of another image: its new code */
         }
         for (uint64_t i = 0; i < m->nslots; i++) {
@@ -186,11 +241,17 @@ int main(int argc, char **argv) {
             }
             if (!strcmp(n, "_NSApp")) v = m32_objc_data(n);
             else if (is_data(n)) v = m32_data(n, 16);
+            /* the C++ runtime's type objects and personality routine: blocks of their own, as for the '+' form above
+               (read through dlsym they were the 64-bit runtime's data, taken for Objective-C objects: a trap) */
+            else if (!strncmp(n, "__ZTI", 5) || !strncmp(n, "__ZTV", 5) || !strncmp(n, "__ZTS", 5) || strstr(n, "_personality_")) v = m32_data(n, 256);
             else if (!have_native(n) && (v = m32_objc_data(n))) ;     /* a framework constant: a variable holding its value */
             else v = native_addr(n);
             *(uint32_t *)P(m->slots[i].addr) = v;
         }
     }
+#ifdef __aarch64__
+    qsort(g_alias, g_nalias, sizeof *g_alias, alias_cmp);
+#endif
     if (m32_main_kind) m32_objc_init();       /* (kind 2, a plug-in, may carry Objective-C too); an SDL program's own Objective-C stub is not used */
     run_initializers();                       /* after Objective-C, as dyld orders them */
     if (g_nmissing && getenv("M32_TRACE")) for (uint32_t i = 0; i < g_nmissing; i++) fprintf(stderr, "m32: not implemented: %s\n", g_missing[i]);

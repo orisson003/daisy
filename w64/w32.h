@@ -36,6 +36,8 @@ uint64_t w32_invoke(w32_desc *d, uint32_t *a);
         {#dll ".dll", "#" #n, n_ord_##dll##_##fnp, 0, n, W32_WEAK};                                                 \
     __attribute__((used, section("__DATA,w32desc"))) static w32_desc *const dp_ord_##dll##_##fnp[2] =              \
         {&d_ord_##dll##_##fnp, (w32_desc *)&r_ord_##dll##_##fnp};
+/* a forward declaration in a shared source (user32.m) names the same linkage W64 gives the definition */
+#define W64_LINK static
 #define W64(dll, nm, ret, ...) static WINAPI64 ret w_##dll##_##nm(__VA_ARGS__);                                \
     W32_ENTRY(dll, dll, nm, #__VA_ARGS__, #ret, w_##dll##_##nm, )                                               \
     static WINAPI64 ret w_##dll##_##nm(__VA_ARGS__)

@@ -1,0 +1,13 @@
+diff --git a/mono/utils/mono-threads-mach-helper.c b/mono/utils/mono-threads-mach-helper.c
+index 7b4f140b..31af541a 100644
+--- a/mono/utils/mono-threads-mach-helper.c
++++ b/mono/utils/mono-threads-mach-helper.c
+@@ -60,7 +60,7 @@ mono_dead_letter_dealloc (id self, SEL _cmd)
+ 	struct objc_super super;
+ 	super.receiver = self;
+ #if !defined(__cplusplus) && !__OBJC2__
+-	super.class = nsobject;
++	super.super_class = nsobject;
+ #else
+ 	super.super_class = nsobject;
+ #endif

@@ -1,0 +1,150 @@
+--- a/mono/mini/aot-runtime.c
++++ b/mono/mini/aot-runtime.c
+@@ -4355,6 +4355,26 @@
+  * pointer to the native code of the method, or NULL if not found.
+  * METHOD might not be set if the caller only has the image/token info.
+  */
++/*
++ * DAISY_AOT_TRACE: why a lookup in an attached image found no code. Every early NULL of mono_aot_get_method and
++ * load_method says which test it was, with the method, its index and the facts that test read; a method the runtime
++ * then refuses (aot-only, no JIT) is named again by mini-runtime.c. Off unless the variable is set.
++ */
++static void
++daisy_aot_why (MonoMethod *method, MonoImage *image, guint32 token, int method_index, const char *why)
++{
++	static int on = -1;
++	if (on < 0)
++		on = g_getenv ("DAISY_AOT_TRACE") != NULL;
++	if (!on)
++		return;
++	char *name = method ? mono_method_get_full_name (method) : NULL;
++	fprintf (stderr, "daisy-aot: lookup of %s (image %s, token 0x%x, index %d): %s\n", name ? name : "?",
++		image ? image->assembly_name : (method ? m_class_get_image (method->klass)->assembly_name : "?"), token, method_index, why);
++	fflush (stderr);
++	g_free (name);
++}
++
+ static gpointer
+ load_method (MonoDomain *domain, MonoAotModule *amodule, MonoImage *image, MonoMethod *method, guint32 token, int method_index,
+ 			 MonoError *error)
+@@ -4367,12 +4387,16 @@
+ 
+ 	init_amodule_got (amodule, FALSE);
+ 
+-	if (domain != mono_get_root_domain ())
++	if (domain != mono_get_root_domain ()) {
+ 		/* Non shared AOT code can't be used in other appdomains */
++		daisy_aot_why (method, image, token, method_index, domain ? "load_method: the calling thread is in another appdomain than the root one (AOT code is the root domain's only)" : "load_method: the calling thread has no current appdomain");
+ 		return NULL;
++	}
+ 
+-	if (amodule->out_of_date)
++	if (amodule->out_of_date) {
++		daisy_aot_why (method, image, token, method_index, "load_method: the image is out of date (made for another build of this assembly)");
+ 		return NULL;
++	}
+ 
+ 	if (amodule->info.llvm_get_method) {
+ 		/*
+@@ -4385,11 +4409,14 @@
+ 	if (!code) {
+ 		if (method_index < amodule->info.nmethods)
+ 			code = (guint8*)MINI_ADDR_TO_FTNPTR ((guint8 *)amodule->methods [method_index]);
+-		else
++		else {
++			daisy_aot_why (method, image, token, method_index, "load_method: the index is past the image's method table");
+ 			return NULL;
++		}
+ 
+ 		/* JITted method */
+ 		if (amodule->methods [method_index] == GINT_TO_POINTER (-1)) {
++			daisy_aot_why (method, image, token, method_index, "load_method: the image's method table marks this index as not compiled (-1)");
+ 			if (mono_trace_is_traced (G_LOG_LEVEL_DEBUG, MONO_TRACE_AOT)) {
+ 				char *full_name;
+ 
+@@ -4968,9 +4995,11 @@
+ 
+ 	error_init (error);
+ 
+-	if (domain != mono_get_root_domain ())
++	if (domain != mono_get_root_domain ()) {
+ 		/* Non shared AOT code can't be used in other appdomains */
++		daisy_aot_why (method, NULL, method->token, -1, domain ? "get_method: the calling thread is in another appdomain than the root one (AOT code is the root domain's only)" : "get_method: the calling thread has no current appdomain");
+ 		return NULL;
++	}
+ 
+ 	if (enable_aot_cache && !amodule && domain->entry_assembly && mono_is_corlib_image (m_class_get_image (klass))) {
+ 		/* This cannot be AOTed during startup, so do it now */
+@@ -4981,17 +5010,23 @@
+ 		}
+ 	}
+ 
+-	if (!amodule)
++	if (!amodule) {
++		daisy_aot_why (method, NULL, method->token, -1, "get_method: the method's image has no AOT image attached");
+ 		return NULL;
++	}
+ 
+-	if (amodule->out_of_date)
++	if (amodule->out_of_date) {
++		daisy_aot_why (method, NULL, method->token, -1, "get_method: the image is out of date (made for another build of this assembly)");
+ 		return NULL;
++	}
+ 
+ 	if ((method->iflags & METHOD_IMPL_ATTRIBUTE_INTERNAL_CALL) ||
+ 		(method->flags & METHOD_ATTRIBUTE_PINVOKE_IMPL) ||
+ 		(method->iflags & METHOD_IMPL_ATTRIBUTE_RUNTIME) ||
+-		(method->flags & METHOD_ATTRIBUTE_ABSTRACT))
++		(method->flags & METHOD_ATTRIBUTE_ABSTRACT)) {
++		daisy_aot_why (method, NULL, method->token, -1, "get_method: an internal call, P/Invoke, runtime or abstract method has no body of its own (its wrapper is what is compiled)");
+ 		return NULL;
++	}
+ 
+ 	/* Load the dedup module lazily */
+ 	load_container_amodule (mono_assembly_get_alc (amodule->assembly));
+@@ -5150,6 +5185,7 @@
+ 		}
+ 
+ 		if (method_index == 0xffffff) {
++			daisy_aot_why (method, NULL, method->token, -1, method->is_inflated ? "get_method: no instance of this generic method (nor a shared one) is in the image's extra-method table" : "get_method: a method without a token (a wrapper) is not in the image's extra-method table");
+ 			if (mono_trace_is_traced (G_LOG_LEVEL_DEBUG, MONO_TRACE_AOT)) {
+ 				char *full_name;
+ 
+@@ -5173,15 +5209,19 @@
+ 
+ 		if (!mono_llvm_only) {
+ 			guint32 num_methods = amodule->info.nmethods - amodule->info.nextra_methods;
+-			if (method_index >= num_methods)
++			if (method_index >= num_methods) {
+ 				/* method not available in AOT image */
++				daisy_aot_why (method, NULL, method->token, method_index, "get_method: the token's index is past the image's own methods (the image was made from another build of the assembly)");
+ 				return NULL;
++			}
+ 		}
+ 	}
+ 
+ 	code = (guint8 *)load_method (domain, amodule, m_class_get_image (klass), method, method->token, method_index, error);
+-	if (!is_ok (error))
++	if (!is_ok (error)) {
++		daisy_aot_why (method, NULL, method->token, method_index, mono_error_get_message (error));
+ 		return NULL;
++	}
+ 	if (code && cache_result) {
+ 		amodule_lock (amodule);
+ 		g_hash_table_insert (amodule->method_to_code, orig_method, code);
+--- a/mono/mini/mini-runtime.c
++++ b/mono/mini/mini-runtime.c
+@@ -2692,9 +2692,11 @@
+ 			   ahead-of-time image is attached to it - the facts that tell a missing method from an unloaded image */
+ 			if (g_getenv ("DAISY_AOT_TRACE")) {
+ 				MonoImage *im = m_class_get_image (method->klass);
+-				fprintf (stderr, "daisy-aot: no code for %s (token 0x%x) in image %s file %s aot %p wrapper %d\n", fullname,
++				MonoDomain *cur = mono_domain_get ();
++				fprintf (stderr, "daisy-aot: no code for %s (token 0x%x) in image %s file %s aot %p wrapper %d; opt-aot %d, domain %s%s\n", fullname,
+ 					method->token, im ? im->assembly_name : "?", im ? im->filename : "?", im ? (void *)im->aot_module : NULL,
+-					(int)method->wrapper_type);
++					(int)method->wrapper_type, (opt & MONO_OPT_AOT) != 0, cur && cur->friendly_name ? cur->friendly_name : "(none)",
++					cur == mono_get_root_domain () ? " (root)" : " (NOT the root domain)");
+ 				fflush (stderr);
+ 			}
+ 			mono_error_set_execution_engine (error, "Attempting to JIT compile method '%s' while running in aot-only mode. See https://docs.microsoft.com/xamarin/ios/internals/limitations for more information.\n", fullname);

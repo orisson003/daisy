@@ -1,0 +1,33 @@
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -4147,7 +4147,15 @@
+ 
+ 	if (method->wrapper_type || extra) {
+ 		int token = mono_metadata_token_index (method->token) - 1;
+-		if (token < 0)
++		/*
++		 * Counted as an extra method only when it takes an index past the image's own methods. collect_methods
++		 * puts an internal call's native wrapper in that method's own slot (index = token index, wrapper token 0);
++		 * counting those too made nmethods - nextra_methods (what the runtime takes as the image's own method
++		 * count) short by the number of internal calls, so the image's last methods were refused at run time as
++		 * "past the table" though compiled (UnityEngine.InputLegacyModule: Input.get_mousePosition and
++		 * SendMouseEvents.DoSendMouseEvents, its methods 124 and 167).
++		 */
++		if (token < 0 && index >= (int) acfg->image->tables [MONO_TABLE_METHOD].rows)
+ 			acfg->nextra_methods++;
+ 		g_ptr_array_add (acfg->extra_methods, method);
+ 	}
+--- a/mono/mini/aot-runtime.c
++++ b/mono/mini/aot-runtime.c
+@@ -5211,7 +5211,10 @@
+ 			guint32 num_methods = amodule->info.nmethods - amodule->info.nextra_methods;
+ 			if (method_index >= num_methods) {
+ 				/* method not available in AOT image */
+-				daisy_aot_why (method, NULL, method->token, method_index, "get_method: the token's index is past the image's own methods (the image was made from another build of the assembly)");
++				char *why = g_strdup_printf ("get_method: the token's index is past the image's own methods (nmethods %u - nextra_methods %u = %u; the assembly has %u)",
++					amodule->info.nmethods, amodule->info.nextra_methods, num_methods, m_class_get_image (klass)->tables [MONO_TABLE_METHOD].rows);
++				daisy_aot_why (method, NULL, method->token, method_index, why);
++				g_free (why);
+ 				return NULL;
+ 			}
+ 		}

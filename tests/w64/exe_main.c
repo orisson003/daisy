@@ -38,9 +38,9 @@ int main(int argc, char **argv) {
 #ifdef EXE_SUB
     /* --fresh: a file the program's own launcher resets before every start (a benchmark's "finished" status file) */
     if (EXE_FRESH[0] && getenv("W64_ROOT")) { char fp[2300]; snprintf(fp, sizeof fp, "%s/%s", getenv("W64_ROOT"), EXE_FRESH); unlink(fp); }
-    if (EXE_SUB[0]) setenv("W64_SUB", EXE_SUB, 0); if (EXE_JIT) setenv("W64_JIT", "1", 0); if (EXE_ARGS[0]) setenv("W64_ARGS", EXE_ARGS, 0);
+    if (EXE_SUB[0]) setenv("W64_SUB", EXE_SUB, 0); if (EXE_ARGS[0]) setenv("W64_ARGS", EXE_ARGS, 0);
 #endif
-    static char *av[64]; const char *x = getenv("W64_ARGS"); if (x && *x) { char *c = strdup(x), *t; int k = 1; av[0] = argv[0]; for (t = strtok(c, ","); t && k < 63; t = strtok(0, ",")) av[k++] = t; argc = k; argv = av; }
+    static char *av[64]; const char *x = getenv("W64_ARGS"); if (x && *x) { const char *sep = *x == 0x1f ? "\x1f" : ","; char *c = strdup(x), *t; int k = 1; av[0] = argv[0]; for (t = strtok(c, sep); t && k < 63; t = strtok(0, sep)) av[k++] = t; argc = k; argv = av; }   /* intake.py winargs: commas, or 0x1f when an argument holds a comma */
     /* the program gets a thread of its own; the Mac main thread serves windows */
     if (w64_main_loop) { g_ac = argc; g_av = argv; pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64 << 20); if (pthread_create(&t, &at, prog, 0)) return 1; w64_main_loop(); }
     w64_init(); int i = 0; while (app_mods[i + 1]) i++; w64_prepare(app_mods[i], argc, argv); i = 0; for (; app_mods[i + 1]; i++) if (w64_load(app_mods[i])) return 1; int r = w64_run(app_mods[i], argc, argv); fflush(0); return r; }

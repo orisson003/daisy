@@ -23,6 +23,11 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__   /* the macOS monotonic clock, for a helper built for Linux and rewritten (linux/plug/lxplug.c) */
+static inline uint64_t ph_clock_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+#define clock_gettime_nsec_np(c) ph_clock_ns()
+#define CLOCK_UPTIME_RAW 0
+#endif
 
 typedef struct {
     uint64_t (*call)(uint32_t fn, const uint32_t *args, uint32_t n);      /* cdecl call into the plug-in */
@@ -42,6 +47,9 @@ typedef struct {
     float (*get64)(uint64_t ae, int32_t i);
     void (*set64)(uint64_t ae, int32_t i, float v);
     void (*process64)(uint64_t ae, uint64_t fn, uint64_t ins, uint64_t outs, int32_t n);
+    /* where a 32-bit plug-in's address 0 is in this process: NULL where its memory is the real low 4 GB (Intel), the
+       base of its 4 GB window where the plug-in's code was lifted to arm64 (runtime/pe2.h P()) */
+    uint8_t *base;
 } ph_platform;
 
 static ph_platform ph;
@@ -57,14 +65,17 @@ static uint64_t ph_timeinfo;                    /* the VstTimeInfo handed to the
 enum { PH_MAGIC, PH_DISPATCHER, PH_PROCESS, PH_SETPARAM, PH_GETPARAM, PH_NPROGRAMS, PH_NPARAMS, PH_NIN, PH_NOUT, PH_FLAGS, PH_DELAY,
        PH_UNIQUEID, PH_VERSION, PH_PROCREPL };
 static const uint8_t ph_off32[] = {0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 48, 72, 76, 80}, ph_off64[] = {0, 8, 16, 24, 32, 40, 44, 48, 52, 56, 80, 112, 116, 120};
+static void *ph_p(uint64_t a);
 static uint64_t ph_field(int f) {
-    const uint8_t *p = (const uint8_t *)(uintptr_t)ph_ae + (ph.wide ? ph_off64 : ph_off32)[f];
+    const uint8_t *p = (const uint8_t *)ph_p(ph_ae) + (ph.wide ? ph_off64 : ph_off32)[f];
     int fn = f == PH_DISPATCHER || f == PH_PROCESS || f == PH_SETPARAM || f == PH_GETPARAM || f == PH_PROCREPL;
     return ph.wide && fn ? *(const uint64_t *)p : *(const uint32_t *)p;
 }
 static uint32_t ph_f32(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
-static void *ph_p(uint64_t a) { return (void *)(uintptr_t)a; }
-static uint64_t ph_a(const void *p) { return (uint64_t)(uintptr_t)p; }
+/* a plug-in address as a pointer here, and back: the same number on Intel; on arm64 a 32-bit plug-in's addresses are
+   offsets in its 4 GB window (strings written to its buffers faulted at the bare address in audioMaster) */
+static void *ph_p(uint64_t a) { return ph.wide || !ph.base ? (void *)(uintptr_t)a : (void *)(ph.base + (uint32_t)a); }
+static uint64_t ph_a(const void *p) { return ph.wide || !ph.base || !p ? (uint64_t)(uintptr_t)p : (uint64_t)(uint32_t)((const uint8_t *)p - ph.base); }
 static int ph_psize(void) { return ph.wide ? 8 : 4; }
 static uint64_t ph_getptr(const void *at) { return ph.wide ? *(const uint64_t *)at : *(const uint32_t *)at; }
 static void ph_putptr(void *at, uint64_t v) { if (ph.wide) *(uint64_t *)at = v; else *(uint32_t *)at = (uint32_t)v; }
@@ -220,7 +231,13 @@ static void ph_answer(pipc_msg *m, int audio) {
         for (int c = 0; c < nin && c < PIPC_MAXCH; c++) memcpy(ph_bin[c], sh->in[c], 4 * n);
         for (int c = 0; c < nout && c < PIPC_MAXCH; c++) memset(ph_bout[c], 0, 4 * n);
         ph_process(n);
-        for (int c = 0; c < nout && c < PIPC_MAXCH; c++) memcpy(sh->out[c], ph_bout[c], 4 * n);
+        /* subnormal samples become 0, as on a host's audio thread with flush-to-zero: a plug-in's decaying tail at
+           near-zero gain left them (mda Delay, Airwindows ADClip7: clap-validator param-fuzz-bounds), and they cost a
+           host's mixing time. NaN and infinity pass: they are the plug-in's own fault and must stay visible. */
+        for (int c = 0; c < nout && c < PIPC_MAXCH; c++) {
+            const uint32_t *src = (const uint32_t *)ph_bout[c]; uint32_t *dst = (uint32_t *)sh->out[c];
+            for (uint32_t i = 0; i < n; i++) { uint32_t v = src[i]; dst[i] = (v & 0x7f800000u) || !(v & 0x007fffffu) ? v : (v & 0x80000000u); }
+        }
         break; }
     case PIPC_QUIT: break;
     }
@@ -284,9 +301,15 @@ static void ph_log_to_file(void) {
     const char *home = getenv("HOME"); if (!home) return;
     char dir[1024], path[1200], name[256] = "plug-in";
     snprintf(dir, sizeof dir, "%s/Library/Logs/DAISY", home); mkdir(dir, 0755);
-    extern int _NSGetExecutablePath(char *, uint32_t *);
-    char exe[2048]; uint32_t n = sizeof exe;
-    if (!_NSGetExecutablePath(exe, &n)) { const char *b = strrchr(exe, '/'); snprintf(name, sizeof name, "%s", b ? b + 1 : exe); }
+    char exe[2048];
+#ifdef __linux__   /* a rewritten Linux helper (linux/lxplug.c) */
+    ssize_t xl = readlink("/proc/self/exe", exe, sizeof exe - 1); if (xl > 0) exe[xl] = 0;
+    if (xl > 0) {
+#else
+    extern int _NSGetExecutablePath(char *, uint32_t *); uint32_t n = sizeof exe;
+    if (!_NSGetExecutablePath(exe, &n)) {
+#endif
+        const char *b = strrchr(exe, '/'); snprintf(name, sizeof name, "%s", b ? b + 1 : exe); }
     char *h = strstr(name, "-host"); if (h && !h[5]) *h = 0;
     snprintf(path, sizeof path, "%s/%s.log", dir, name);
     struct stat st; int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | (stat(path, &st) == 0 && st.st_size > (1 << 20) ? O_TRUNC : 0), 0644);
@@ -296,7 +319,11 @@ static void ph_log_to_file(void) {
     fprintf(stderr, "---- %s: %s started by a host\n", ts, name);
 }
 static int ph_serve(const char *shm_name, uint64_t ae) {
+#ifdef __linux__
+    int fd = fcntl(7, F_GETFD) >= 0 ? 7 : -1; (void)shm_name;   /* the shim hands the block over as fd 7 (plugclient.h) */
+#else
     int fd = shm_open(shm_name, O_RDWR, 0);
+#endif
     /* above 4 GB: the low 4 GB belong to the rewritten code, and its heap claims ranges there that a block the kernel
        happened to place low would be overlaid by (measured: mapped at 0x2319000, then read as zeros and faulted) */
     ph_sh = MAP_FAILED;

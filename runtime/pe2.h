@@ -135,6 +135,17 @@ void    *com_new(uint32_t vtbl, uint32_t size);   /* zeroed object, [0] = vtbl, 
 uint32_t pe2_find_resource(uint32_t hmod, uint32_t name, uint32_t type, uint32_t *size);
 uint8_t *pe2_new_teb(uint32_t stack_size);
 void     pe2_thread_attach(int attach);
+/* a thread's state for the collector's stop (k32_core.c SuspendThread): whether it runs program code, and the stop
+   it is asked for. pe2_dispatch and pe2_callback cross it; lifted code polls it (runtime/arm64/glue.c) */
+typedef struct pe2_ts pe2_ts;
+pe2_ts  *pe2_ts_self(void);
+volatile uint32_t *pe2_poll_word(void);
+void     pe2_ts_cpu(void *cpu);
+int      pe2_native_enter(void);
+void     pe2_native_leave(int prev);
+int      pe2_guest_enter(void);
+void     pe2_guest_leave(int prev);
+void     pe2_safepoint(void);
 void     pe2_run(const char *exe);
 extern const char *pe2_root;      /* host directory that is drive C: */
 extern const char *pe2_program_exe;  /* the program's exe name (generated) */

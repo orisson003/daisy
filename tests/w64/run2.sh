@@ -1,5 +1,5 @@
 #!/bin/bash
-# exceptions (Microsoft's own runtime) and whole .exe programs; C is compiled on daisy-host, the laptop only prepares modules
+# exceptions (Microsoft's own runtime) and whole .exe programs; C is compiled on daisy-host, the development Mac only prepares modules
 cd "$(dirname "$0")/../.."; B=build/w64b; rm -rf $B; mkdir -p $B; PY=".venv/bin/python -I"; W=/opt/homebrew/opt/llvm/bin; D=~/Work/pe2mac-data/z64
 printf 'LIBRARY vcruntime140.dll\nEXPORTS\n_CxxThrowException\n__CxxFrameHandler3\n__C_specific_handler\n' > $B/vc.def; printf 'LIBRARY kernel32.dll\nEXPORTS\nRaiseException\n' > $B/k.def
 printf '.section .data\n.globl "??_7type_info@@6B@"\n"??_7type_info@@6B@":\n.quad 0,0\n' > $B/ti.s

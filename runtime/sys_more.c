@@ -1038,7 +1038,6 @@ NATIVE(kernel32, VerifyVersionInfoA, 4) {
 }
 /* Thread contexts: debugger-style register access. Programs use it for hardware breakpoints and stack sampling;
    the context reads as empty and setting one changes nothing. */
-NATIVE(kernel32, GetThreadContext, 2) { uint8_t *c = P(a[1]); uint32_t fl; memcpy(&fl, c, 4); memset(c + 4, 0, 712); return 1; }
 NATIVE(kernel32, SetThreadContext, 2) { return 1; }
 NATIVE(kernel32, OpenThread, 3) { return 0xfffffffeu; }       /* the calling thread's pseudo handle */
 NATIVE(kernel32, DeviceIoControl, 8) { if (a[6]) *(uint32_t *)P(a[6]) = 0; set_last_error(1); return 0; }   /* no device drivers */
@@ -1385,7 +1384,6 @@ NATIVE(shlwapi, SHStrDupW, 2) {
     const uint16_t *s = P(a[0]); if (!s) { PUTOBJ(a[1], 0); return 0x80070057u; } uint32_t n = 0; while (s[n]) n++;
     uint16_t *d = lo_alloc(2 * (n + 1), 0); if (!d) { PUTOBJ(a[1], 0); return 0x8007000eu; } memcpy(d, s, 2 * (n + 1)); PUTPTR(a[1], d); return 0;
 }
-NATIVE(shlwapi, SHDeleteKeyW, 2) { return 2; }   /* ERROR_FILE_NOT_FOUND: nothing is written to the registry, so nothing is there to delete */
 /* the old registry forms, over RegOpenKeyExW / RegQueryValueExW: the value of a key is its unnamed value */
 NATIVE(advapi32, RegQueryValueW, 4) {
     static pe2_fn op, qv, cl; if (!op) { op = pe2_native_fn("advapi32.dll", "RegOpenKeyExW"); qv = pe2_native_fn("advapi32.dll", "RegQueryValueExW"); cl = pe2_native_fn("advapi32.dll", "RegCloseKey"); }
@@ -1394,7 +1392,14 @@ NATIVE(advapi32, RegQueryValueW, 4) {
     t[1] = a[3] ? *(uint32_t *)P(a[3]) : 0; uint32_t q[6] = {h, 0, 0, A32(t + 2), a[2], a[3] ? A32(t + 1) : 0}; uint32_t r = (uint32_t)qv(q);
     if (a[3]) *(uint32_t *)P(a[3]) = t[1]; if (opened) { uint32_t c[1] = {h}; cl(c); } lo_free(t); return r;
 }
-NATIVE(advapi32, RegSetValueW, 5) { return 5; }   /* ERROR_ACCESS_DENIED, as RegCreateKeyExW answers */
+NATIVE(advapi32, RegSetValueW, 5) {   /* the subkey's unnamed value, a string (REG_SZ only, as Windows) */
+    if (a[2] != 1) return 87;
+    static pe2_fn ck, sv, cl; if (!ck) { ck = pe2_native_fn("advapi32.dll", "RegCreateKeyExW"); sv = pe2_native_fn("advapi32.dll", "RegSetValueExW"); cl = pe2_native_fn("advapi32.dll", "RegCloseKey"); }
+    if (!ck || !sv || !cl) return 5; uint32_t *t = lo_alloc(8, 1);
+    uint32_t b[9] = {a[0], a[1], 0, 0, 0, 0x20006, 0, A32(t), 0}; uint32_t r = (uint32_t)ck(b); if (r) { lo_free(t); return r; }
+    const uint16_t *d = a[3] ? P(a[3]) : 0; uint32_t n = 0; while (d && d[n]) n++;
+    uint32_t s[6] = {t[0], 0, 0, 1, a[3], d ? 2 * (n + 1) : 0}; r = (uint32_t)sv(s); uint32_t c[1] = {t[0]}; cl(c); lo_free(t); return r;
+}
 NATIVE(kernel32, GetPrivateProfileIntW, 4) {
     static pe2_fn gs; if (!gs) gs = pe2_native_fn("kernel32.dll", "GetPrivateProfileStringW"); if (!gs) return a[2];
     uint16_t *buf = lo_alloc(2 * 64, 0); static const uint16_t empty[1] = {0}; uint16_t *e = lo_alloc(2, 0); e[0] = empty[0];
@@ -1456,7 +1461,12 @@ NATIVE(shlwapi, StrIsIntlEqualW, 4) {
 }
 NATIVE(shlwapi, StrSpnW, 2) { const uint16_t *s = P(a[0]), *set = P(a[1]); uint32_t n = 0; for (; s[n]; n++) { const uint16_t *q = set; while (*q && *q != s[n]) q++; if (!*q) break; } return n; }
 NATIVE(shlwapi, StrCSpnW, 2) { const uint16_t *s = P(a[0]), *set = P(a[1]); uint32_t n = 0; for (; s[n]; n++) { const uint16_t *q = set; while (*q && *q != s[n]) q++; if (*q) break; } return n; }
-NATIVE(shlwapi, SHGetValueA, 6) { return 2; }   /* ERROR_FILE_NOT_FOUND: no registry value is set */
+NATIVE(shlwapi, SHGetValueA, 6) {   /* open the key, read the value, close */
+    static pe2_fn op, qv, cl; if (!op) { op = pe2_native_fn("advapi32.dll", "RegOpenKeyExA"); qv = pe2_native_fn("advapi32.dll", "RegQueryValueExA"); cl = pe2_native_fn("advapi32.dll", "RegCloseKey"); }
+    if (!op || !qv || !cl) return 2; uint32_t *t = lo_alloc(8, 1);
+    uint32_t b[5] = {a[0], a[1], 0, 0x20019, A32(t)}; uint32_t r = (uint32_t)op(b); if (r) { lo_free(t); return r; }
+    uint32_t q[6] = {t[0], a[2], 0, a[3], a[4], a[5]}; r = (uint32_t)qv(q); uint32_t c[1] = {t[0]}; cl(c); lo_free(t); return r;
+}
 NATIVE(gdi32, SetMapMode, 2) { return 1; }      /* one mapping mode, MM_TEXT; the previous one is MM_TEXT too */
 
 /* network adapters are not listed: ERROR_NO_DATA (the old missing-function answer, 0, meant "done" with the caller's

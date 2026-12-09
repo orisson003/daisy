@@ -14,7 +14,16 @@ W64(KERNEL32, EnterCriticalSection, void, cs64 *c) { pthread_mutex_lock(c->m); }
 W64(KERNEL32, LeaveCriticalSection, void, cs64 *c) { pthread_mutex_unlock(c->m); }
 W64(KERNEL32, GetLastError, uint32_t, void) { return *(uint32_t *)(w64_teb() + 0x68); }
 /* 64-bit microseconds: ms * 1000 in 32 bits wrapped above 71 minutes, and INFINITE sleeps for good */
-void w64_sleep_ms(uint32_t ms) { if (ms == ~0u) for (;;) pause(); struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L}; while (nanosleep(&t, &t) && errno == EINTR) {} }
+#include <CoreFoundation/CoreFoundation.h>
+/* the Mac main thread's run loop, once, for what is waiting (the main dispatch queue: a program thread asking Cocoa for
+   a window change with dispatch_sync); 0 on any other thread. Called by every wait and sleep of the main thread, so a
+   main thread waiting on a worker that waits on Cocoa never deadlocks. */
+int w64_main_service(void) { if (pthread_main_np() != 1) return 0; CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true); return 1; }
+void w64_sleep_ms(uint32_t ms) {
+    if (pthread_main_np() == 1 && ms) {   /* the main thread sleeps in 2 ms steps, serving its run loop between them */
+        uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull;
+        for (;;) { w64_main_service(); uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) return; uint64_t d = end - now; if (d > 2000000) d = 2000000; struct timespec t = {0, (long)d}; while (nanosleep(&t, &t) && errno == EINTR) {} } }
+    if (ms == ~0u) for (;;) pause(); struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L}; while (nanosleep(&t, &t) && errno == EINTR) {} }
 W64(KERNEL32, Sleep, void, uint32_t ms) { w64_sleep_ms(ms); }
 /* old GNU programs fix their own imported addresses at start-up and ask for writable pages to do it */
 #include <sys/mman.h>
@@ -22,7 +31,10 @@ W64(KERNEL32, Sleep, void, uint32_t ms) { w64_sleep_ms(ms); }
    pages, and a host page the range only partly covers keeps read and write (it holds other Windows pages: the C runtime
    makes 0x100 bytes of its own data read-only at start-up, and a refusal here made it stop with fast fail 7). On arm64
    the program's pages are never executable: its code runs as lifted blocks, and a jump into its pages must fault. */
-W64(KERNEL32, VirtualProtect, int, void *p, uint64_t n, uint32_t prot, uint32_t *old) { uint64_t ps = (uint64_t)getpagesize(), a = (uint64_t)p & ~(ps - 1), e = ((uint64_t)p + n + ps - 1) & ~(ps - 1); int pr = prot == 1 ? 0 : prot == 2 ? PROT_READ : prot == 4 || prot == 8 ? PROT_READ | PROT_WRITE : prot == 0x40 || prot == 0x80 ? PROT_READ | PROT_WRITE | PROT_EXEC : PROT_READ | PROT_EXEC;
+int w64_codegen(uint64_t addr, uint64_t n, uint32_t prot, const char *call, uint64_t ret); uint64_t w64_guest_ret(uint64_t host_ret);   /* w64/codegen.c */
+/* making memory outside every library executable is run-time code: w64/codegen.c answers it (refused for a generator
+   with an interpreter to fall back to, a stop by name for any other) */
+W64(KERNEL32, VirtualProtect, int, void *p, uint64_t n, uint32_t prot, uint32_t *old) { if (w64_codegen((uint64_t)p, n, prot, "VirtualProtect", w64_guest_ret((uint64_t)__builtin_return_address(0)))) return 0; uint64_t ps = (uint64_t)getpagesize(), a = (uint64_t)p & ~(ps - 1), e = ((uint64_t)p + n + ps - 1) & ~(ps - 1); int pr = prot == 1 ? 0 : prot == 2 ? PROT_READ : prot == 4 || prot == 8 ? PROT_READ | PROT_WRITE : prot == 0x40 || prot == 0x80 ? PROT_READ | PROT_WRITE | PROT_EXEC : PROT_READ | PROT_EXEC;
 #if defined(__aarch64__)
     pr &= ~PROT_EXEC; if (pr == 0 && prot != 1) pr = PROT_READ;
 #endif
@@ -50,6 +62,10 @@ W64(msvcrt, _time64, int64_t, int64_t *t) { int64_t v = time(0); if (t) *t = v; 
 void *w64_module(const char *), *w64_proc(void *, const char *);
 W64(KERNEL32, GetModuleHandleA, void *, const char *n) { return n ? w64_module(n) : 0; }
 W64(KERNEL32, GetProcAddress, void *, void *h, const char *n) { return w64_proc(h, n); }
+/* Wine's marker, offered to plug-in helpers only (w64_proc): JUCE 8 draws with Direct2D, which DAISY does not have,
+   unless it finds this, and then uses its software renderer (juce_isRunningInWine, Component::createNewPeer). DAISY
+   lacks what Wine lacks there; a standalone program is not shown it, since some refuse to run under Wine. */
+W64(KERNEL32, wine_get_version, const char *, void) { return "9.0"; }   /* ntdll's lookups land in KERNEL32 (find_native) */
 W64(KERNEL32, LoadLibraryW, void *, const uint16_t *n) { char b[1024]; int i = 0; for (; n[i] && i < 1023; i++) b[i] = (char)n[i]; b[i] = 0; return w64_module(b); }
 W64(KERNEL32, IsProcessorFeaturePresent, int, uint32_t f) { return f == 6 || f == 10 || f == 13 || f == 17; }   /* SSE, SSE2, SSE3, XSAVE */
 W64(KERNEL32, IsDBCSLeadByteEx, int, uint32_t cp, uint8_t c) { return 0; }

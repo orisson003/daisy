@@ -1,0 +1,78 @@
+--- a/mono/metadata/boehm-gc.c
++++ b/mono/metadata/boehm-gc.c
+@@ -1228,9 +1228,13 @@
+ 
+ 	mb = mono_mb_new (mono_defaults.object_class, "wbarrier_conc", MONO_WRAPPER_WRITE_BARRIER);
+ 
++#ifdef ENABLE_ILGEN
+ 	mono_mb_emit_ldarg (mb, 0);
+ 	mono_mb_emit_icall (mb, mono_gc_wbarrier_generic_nostore_internal);
+ 	mono_mb_emit_byte (mb, MONO_CEE_RET);
++#endif
++	/* without the IL generator (a runtime with no JIT and no interpreter) the wrapper has no IL body: its machine
++	   code is the one compiled ahead of time into the images, found by wrapper kind and name like every other */
+ 
+ 	res = mono_mb_create_method (mb, sig, 16);
+ 	info = mono_wrapper_info_create (mb, WRAPPER_SUBTYPE_NONE);
+--- a/mono/metadata/marshal-noilgen.c
++++ b/mono/metadata/marshal-noilgen.c
+@@ -433,5 +433,59 @@
+ void
+ mono_marshal_noilgen_init_blittable (MonoMarshalCallbacks *cb)
+ {
++}
++#endif
++
++#ifndef ENABLE_ILGEN
++/* get_fixed_buffer_attr reads a field's [FixedBuffer] attribute: metadata only, no IL. The arm64 back end asks it
++   when it classifies a struct for a native call (is_hfa, mini-arm64.c), so a runtime built without the IL generator
++   (no JIT, no interpreter) needs it as much as one with: the same function as marshal-ilgen.c's, built here. */
++#include "mono/metadata/class-internals.h"
++#include "mono/metadata/custom-attrs-internals.h"
++#include "mono/metadata/reflection-internals.h"
++#include "metadata/marshal-ilgen.h"
++
++static GENERATE_GET_CLASS_WITH_CACHE (fixed_buffer_attribute, "System.Runtime.CompilerServices", "FixedBufferAttribute");
++
++gboolean
++get_fixed_buffer_attr (MonoClassField *field, MonoType **out_etype, int *out_len)
++{
++	ERROR_DECL (error);
++	MonoCustomAttrInfo *cinfo;
++	MonoCustomAttrEntry *attr;
++	int aindex;
++
++	cinfo = mono_custom_attrs_from_field_checked (field->parent, field, error);
++	if (!is_ok (error))
++		return FALSE;
++	attr = NULL;
++	if (cinfo) {
++		for (aindex = 0; aindex < cinfo->num_attrs; ++aindex) {
++			MonoClass *ctor_class = cinfo->attrs [aindex].ctor->klass;
++			if (mono_class_has_parent (ctor_class, mono_class_get_fixed_buffer_attribute_class ())) {
++				attr = &cinfo->attrs [aindex];
++				break;
++			}
++		}
++	}
++	if (attr) {
++		gpointer *typed_args, *named_args;
++		CattrNamedArg *arginfo;
++		int num_named_args;
++
++		mono_reflection_create_custom_attr_data_args_noalloc (mono_defaults.corlib, attr->ctor, attr->data, attr->data_size,
++															  &typed_args, &named_args, &num_named_args, &arginfo, error);
++		if (!is_ok (error))
++			return FALSE;
++		*out_etype = (MonoType*)typed_args [0];
++		*out_len = *(gint32*)typed_args [1];
++		g_free (typed_args [1]);
++		g_free (typed_args);
++		g_free (named_args);
++		g_free (arginfo);
++	}
++	if (cinfo && !cinfo->cached)
++		mono_custom_attrs_free (cinfo);
++	return attr != NULL;
+ }
+ #endif

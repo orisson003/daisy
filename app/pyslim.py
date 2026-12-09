@@ -6,8 +6,18 @@ src, out, scripts = os.path.realpath(sys.argv[1]), os.path.abspath(sys.argv[2]),
 lib = os.path.join(src, 'lib', 'python3.12')
 # startup modules (encodings, site and friends) plus everything the scripts reach
 need = set(sys.modules.values())
+class _Finder(modulefinder.ModuleFinder):
+    # a DAISY module run as a script that imports its package siblings relatively (tools/glift: "from . import core",
+    # with a plain-import fallback at run time) made modulefinder raise "relative importpath too deep" and stopped the
+    # app build; such an import names DAISY's own files, which are scanned as scripts in their own right
+    def determine_parent(self, caller, level=-1):
+        try:
+            return super().determine_parent(caller, level)
+        except ImportError as e:
+            if 'too deep' not in str(e): raise
+            return modulefinder.Module('_daisy_sibling')   # "from . import x" at top level: a name that resolves to nothing
 for s in scripts:
-    f = modulefinder.ModuleFinder(path=[os.path.dirname(os.path.abspath(s)), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(s))), 'pe2mac')] + sys.path)
+    f = _Finder(path=[os.path.dirname(os.path.abspath(s)), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(s))), 'pe2mac')] + sys.path)
     f.run_script(s); need |= set(f.modules.values())
 files = set()
 for m in need:
@@ -27,7 +37,12 @@ t = open(sc).read().replace(src, '/install')
 import re; t = re.sub(r'[^\'" ]*/inst/' + re.escape(os.path.basename(src.rstrip('/'))), '/install', t)   # also the folder it was first unpacked into, on any Mac
 if os.path.expanduser('~') in t: sys.exit('pyslim: the build settings still name this Mac')
 open(q, 'w').write(t)
+# PYSLIM_TARGET: the same Python for the other CPU (an Intel Mac cannot run the arm64 one): the list comes from this
+# run, the files from that root; the two have the same standard library and the same extension file names
+tgt = os.path.realpath(os.environ['PYSLIM_TARGET']) if os.environ.get('PYSLIM_TARGET') else src
 for p in sorted(files):
-    q = os.path.join(out, os.path.relpath(p, src)); os.makedirs(os.path.dirname(q), exist_ok=True); shutil.copy2(p, q)
+    r = os.path.relpath(p, src); q = os.path.join(out, r); os.makedirs(os.path.dirname(q), exist_ok=True)
+    if not os.path.exists(os.path.join(tgt, r)): sys.exit(f'pyslim: {r} is missing from {tgt}')
+    shutil.copy2(os.path.join(tgt, r), q)
 os.symlink('python3.12', os.path.join(out, 'bin', 'python3'))
 print(len(files), 'files')

@@ -53,6 +53,7 @@ static void *plugin_thread(void *x) {
     pe2_set_cmdline(dll_win, 0, NULL);
     pe2_set_cwd_win(pe2_gamedir_win);
     ph = (ph_platform){call, call_fp, alloc, lo_free, thread_init, ed_open, w64_plug_opened, w64_plug_close, w64_plug_input, w64_plug_place, w64_plug_pump};
+    ph.base = (uint8_t *)P(0);          /* the plug-in's address 0 here: NULL on Intel, its 4 GB window's base on arm64 */
     uint32_t h = pe2_load_library(pe2_program_exe);
     if (!h) { fprintf(stderr, "vst: %s did not load\n", pe2_program_exe); fflush(0); exit(1); }
     pe2_exe_base = h;                   /* the plug-in's GetModuleHandle(NULL) and GetModuleFileName(NULL) name its own file */

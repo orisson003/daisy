@@ -8,9 +8,10 @@
    arm64 convention. WINAPI64 is therefore empty here: these are ordinary C functions to the rest of the runtime.
 
    Calls the other way (our code calling the program's code) go through a64_call64 when they are written with
-   WCALL/GCALL; any other call into the program's code (thread starts, DllMain, TLS callbacks, atexit, callbacks
-   passed as typed function pointers) faults on the program's non-executable pages and the fault handler turns it into
-   the same call (integer arguments, which is what Windows callbacks take). */
+   WCALL/GCALL, or through a native entry point (a64_cb/a64_cbm, w64/a64entry.h) for a pointer that native code calls
+   with the arm64 convention: typed callback parameters and A64_FN. Any other call into the program's code faults on
+   the program's non-executable pages and the fault handler turns it into the same call, with floating point
+   arguments placed by what the lifter read from the function. */
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -37,6 +38,7 @@ static inline uint64_t a64_slot(cpu_t *c, int k) {
 /* a native entry point that calls the program's function at p (p itself when it is not the program's) */
 void *a64_cb(void *p);
 void *a64_cbm(void *p, unsigned fp_mask);           /* bit k: the callback's argument k is floating point */
+#define A64_CB_SIG 0x100u                            /* fp_mask unknown here: use what the lifter read from the function */
 #define A64_FN(p) ((__typeof__(p))a64_cb((void *)(p)))  /* a stored pointer of the program, before our code calls it */
 /* the Windows positions of a callback's first 8 arguments from arm64's registers: integer arguments come from x0-x7
    in order and floating point ones from d0-d7 in order, whatever their position */
@@ -70,6 +72,19 @@ static inline char *a64_va_at(cpu_t *c, int k) {
 #define __builtin_ms_va_copy(d, s) ((d) = (s))
 #define __builtin_ms_va_arg(a, T) (*(T *)(((a) += 8) - 8))
 
+/* the Windows x64 frame of a call from native code into the program: arguments 4 and up on the stack above 32 bytes
+   of shadow space, the return address (an end marker), arguments 0-3 in rcx/rdx/r8/r9 and in xmm0-3 alike (the callee
+   reads whichever its type says). Below the current stack pointer, so a call made while the program runs (a window
+   procedure from inside DispatchMessage) leaves the caller's frame alone. Returns the new rsp */
+static inline uint64_t a64_frame(cpu_t *c, uint64_t fn, int n, const uint64_t *args, uint64_t marker) {
+    uint64_t sp = ((c->r[4] - 256) & ~15ull) - 8 * (uint64_t)(n > 4 ? (n + 1) & ~1 : 4);
+    for (int k = 4; k < n; k++) ST64(0, sp + 8 * k, args[k]);
+    sp -= 8; ST64(0, sp, marker);
+    static const int reg[4] = {1, 2, 8, 9};
+    for (int k = 0; k < 4; k++) { c->r[reg[k]] = k < n ? args[k] : 0; memset(&c->x[k], 0, 16); if (k < n) c->x[k].q[0] = args[k]; }
+    c->r[4] = sp; c->eip = fn;
+    return sp;
+}
 /* calls into the program's code (or to a function of ours by its address: the dispatcher runs its thunk) */
 uint64_t a64_call64(uint64_t fn, int n, const uint64_t *args);
 cpu_t *a64_cpu(void);                            /* this thread's register file */

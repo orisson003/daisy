@@ -1,0 +1,16 @@
+altstack_small -12
+altstack_set 0
+altstack_used 1
+altstack_onstack_flag 0
+altstack_not_asked 0
+segv_si_addr 16
+segv_fault_address 16
+segv_pc_is_the_load 1
+segv_x19 4660
+segv_resumed_x0 77
+trap_handled 1
+loop_signal_taken 1
+restart_read 1
+restart_handler 1
+eintr_read -4
+eintr_handler 2

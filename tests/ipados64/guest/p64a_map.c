@@ -6,4 +6,7 @@ static const a64_entry64 map[] = {
     {0x140001000ull, p64a_B140001000},
     {0x14000100aull, p64a_B14000100a},
 };
-const a64_mod64 p64a_mod = {0x140000000ull, 2u, 0u, map};
+static const a64_sig64 sig[] = {
+    {0, 0}
+};
+const a64_mod64 p64a_mod = {0x140000000ull, 2u, 0u, map, 0u, sig};

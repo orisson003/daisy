@@ -1,0 +1,18 @@
+diff --git a/mono/metadata/native-library.c b/mono/metadata/native-library.c
+index d594f327..0041de11 100644
+--- a/mono/metadata/native-library.c
++++ b/mono/metadata/native-library.c
+@@ -1049,7 +1049,12 @@ legacy_probe_transform_path (const char *new_scope, int phase, char **file_name_
+ 		}
+ 		break;
+ 	default:
+-#ifndef TARGET_WIN32
++		/*
++		 * DAISY: no kernel32/user32 -> libMonoSupportW. A converted Windows game ships the Windows class library, whose
++		 * kernel32 P/Invokes (SetThreadErrorMode from System.Console) reach DAISY's own Windows functions through the
++		 * dl fallback; MonoSupportW has a handful of them and answered EntryPointNotFound for the rest.
++		 */
++#if !defined(TARGET_WIN32) && 0
+ 		if (!g_ascii_strcasecmp ("user32.dll", new_scope) ||
+ 		    !g_ascii_strcasecmp ("kernel32.dll", new_scope) ||
+ 		    !g_ascii_strcasecmp ("user32", new_scope) ||

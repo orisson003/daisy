@@ -23,7 +23,7 @@ const w64_mod *w64_mod_at(uint64_t a);
 
 static pthread_rwlock_t g_ftl = PTHREAD_RWLOCK_INITIALIZER;   /* guards g_ft, g_dyn and g_veh: programs change them from any thread */
 static struct { const void *t; uint32_t n; uint64_t base; } g_ft[64]; static int g_nft;   /* tables a program registers itself */
-static struct { uint64_t lo, hi, base; WINAPI64 const rtf *(*f)(uint64_t, void *); void *ctx; const rtf *t; uint32_t n; } g_dyn[256]; static int g_ndyn; static pthread_mutex_t g_dynm = PTHREAD_MUTEX_INITIALIZER; int w64_is_code(uint64_t);
+static struct { uint64_t lo, hi, base; WINAPI64 const rtf *(*f)(uint64_t, void *); void *ctx; const rtf *t; uint32_t n; } g_dyn[256]; static int g_ndyn; static pthread_mutex_t g_dynm = PTHREAD_MUTEX_INITIALIZER;
 /* called with g_ftl read-locked; a callback runs unlocked, since it may register tables itself */
 static const rtf *dyn(uint64_t pc, uint64_t *base) { for (int i = 0; i < g_ndyn; i++) if (pc >= g_dyn[i].lo && pc < g_dyn[i].hi) { *base = g_dyn[i].base; if (g_dyn[i].f) { WINAPI64 const rtf *(*f)(uint64_t, void *) = g_dyn[i].f; void *c = g_dyn[i].ctx; pthread_rwlock_unlock(&g_ftl); const rtf *r = f(pc, c); pthread_rwlock_rdlock(&g_ftl); return r; } for (uint32_t k = 0; k < g_dyn[i].n; k++) if (pc - *base >= g_dyn[i].t[k].b && pc - *base < g_dyn[i].t[k].e) return &g_dyn[i].t[k]; } return 0; }
 static int dynadd(uint64_t lo, uint64_t hi, void *f, void *ctx, const void *t, uint32_t n) { pthread_rwlock_wrlock(&g_ftl); int i = 0; while (i < g_ndyn && g_dyn[i].hi) i++; if (i < 256) { g_dyn[i].base = lo; g_dyn[i].f = f; g_dyn[i].ctx = ctx; g_dyn[i].t = t; g_dyn[i].n = n; g_dyn[i].lo = lo; g_dyn[i].hi = hi; if (i == g_ndyn) g_ndyn++; } pthread_rwlock_unlock(&g_ftl); return i; }
@@ -114,7 +114,7 @@ void w64_last_cxx(char *o, int n) {
 }
 __attribute__((noreturn)) void w64_dispatch(ctx_t *orig, rec_t *r) {
     if (r->code == 0xe06d7363 && r->n >= 4 && r->info[2]) { t_cxx.addr = r->addr; t_cxx.ti = r->info[2]; t_cxx.base = r->info[3]; }
-    if (getenv("W64_EXC")) { const w64_mod *em = w64_mod_at(r->addr); fprintf(stderr, "w64: exception %#x at %#llx (%s+%#llx) %#llx %#llx rsp %#llx\n", r->code, r->addr, em ? em->name : "?", em ? r->addr - em->base : 0, r->n ? r->info[0] : 0, r->n > 1 ? r->info[1] : 0, RSP(orig)); if (!em && w64_is_code(r->addr)) { for (int i = -64; i < 24; i++) fprintf(stderr, "%s%02x", i ? "" : "| ", ((uint8_t *)r->addr)[i]); fprintf(stderr, "\n"); for (int i = 0; i < 16; i++) fprintf(stderr, " %llx", ((uint64_t *)(orig->b + 0x78))[i]); fprintf(stderr, "\n"); { FILE *sf = fopen("/tmp/stk.bin", "wb"); uint64_t sl = RSP(orig) - 0x2000; fwrite(&sl, 8, 1, sf); fwrite((void *)sl, 1, 0x2400, sf); fclose(sf); sf = fopen("/tmp/obj.bin", "wb"); fwrite(*(void **)((uint64_t *)(orig->b + 0x78))[7], 1, 0x400, sf); fclose(sf); } { FILE *cf = fopen("/tmp/code.bin", "wb"); uint64_t st = getenv("W64_CODE") ? strtoull(getenv("W64_CODE"), 0, 16) : (r->addr & ~0xfffull) - 0x8000; fwrite(&st, 8, 1, cf); fwrite((void *)st, 1, 0x10000, cf); fclose(cf); } uint64_t bp = ((uint64_t *)(orig->b + 0x78))[5]; for (int k = 0; k < 4 && bp > 0x10000; k++) { uint64_t ra = ((uint64_t *)bp)[1]; fprintf(stderr, "frame rbp %llx ret %llx: ", bp, ra); if (w64_is_code(ra)) for (int i = -150; i < 4; i++) fprintf(stderr, "%02x", ((uint8_t *)ra)[i]); fprintf(stderr, "\n"); bp = *(uint64_t *)bp; } } }
+    if (getenv("W64_EXC")) { const w64_mod *em = w64_mod_at(r->addr); fprintf(stderr, "w64: exception %#x at %#llx (%s+%#llx) %#llx %#llx rsp %#llx\n", r->code, r->addr, em ? em->name : "?", em ? r->addr - em->base : 0, r->n ? r->info[0] : 0, r->n > 1 ? r->info[1] : 0, RSP(orig)); }
     if ((r->code >> 8) == 0xc06d00 && r->n && r->info[0]) { uint64_t *dl = (uint64_t *)r->info[0]; fprintf(stderr, "w64: delay-load failed: %s %s\n", dl[3] ? (char *)dl[3] : "?", (uint32_t)dl[4] && dl[5] > 0xffff ? (char *)dl[5] : "#"); }
     if (g_nveh) { ctx_t vc = *orig; void *ep[2] = {r, orig}; uint64_t hv[16]; int nv; pthread_rwlock_rdlock(&g_ftl); nv = g_nveh; for (int v = 0; v < nv; v++) hv[v] = g_veh[v].f; pthread_rwlock_unlock(&g_ftl);   /* handlers run unlocked: they may add or remove handlers */
         for (int v = 0; v < nv; v++) if (((WINAPI64 int (*)(void *))A64_FN(hv[v]))(ep) == -1) w64_restore(orig); }
@@ -169,7 +169,7 @@ __attribute__((noreturn)) void w64_unwind_ex(ctx_t *c0, uint64_t target, uint64_
 static struct sigaction g_old[32];
 static void on_signal(int s, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_; struct __darwin_x86_thread_state64 *t = &uc->uc_mcontext->__ss;
-    if (!w64_teb() || (!w64_mod_at(t->__rip) && !w64_is_code(t->__rip))) { signal(s, SIG_DFL); return; }
+    if (!w64_teb() || !w64_mod_at(t->__rip)) { signal(s, SIG_DFL); return; }
     uint64_t sp = (t->__rsp - 0x100 - 0x700) & ~15ull; ctx_t *c = (ctx_t *)sp; rec_t *r = (rec_t *)(sp + 0x500);
     memset(c, 0, 0x700);
     uint64_t v[16] = {t->__rax, t->__rcx, t->__rdx, t->__rbx, t->__rsp, t->__rbp, t->__rsi, t->__rdi, t->__r8, t->__r9, t->__r10, t->__r11, t->__r12, t->__r13, t->__r14, t->__r15};

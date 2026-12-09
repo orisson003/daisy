@@ -2,3 +2,19 @@
 #pragma once
 #define GUEST64 1
 #include "x86cpu.h"
+
+/* precise mode: guest loads that are kept even when their value is never read (lift_a64.py Lifter.kept) */
+#if defined(__aarch64__)
+#define A64_KEEPV "w"
+#else
+#define A64_KEEPV "x"
+#endif
+typedef uint64_t a64_keepv __attribute__((vector_size(16)));
+#define A64_KEEPI(name, base, T) static inline T name(uint8_t *M, greg_t a) { T v = base(M, a); __asm__ volatile("" : : "r"(v)); return v; }
+#define A64_KEEPF(name, base, T) static inline T name(uint8_t *M, greg_t a) { T v = base(M, a); __asm__ volatile("" : : A64_KEEPV(v)); return v; }
+A64_KEEPI(LD8k, LD8, uint8_t) A64_KEEPI(LD16k, LD16, uint16_t) A64_KEEPI(LD32k, LD32, uint32_t) A64_KEEPI(LD64k, LD64, uint64_t)
+A64_KEEPI(LD8ok, LD8o, uint8_t) A64_KEEPI(LD16ok, LD16o, uint16_t) A64_KEEPI(LD32ok, LD32o, uint32_t) A64_KEEPI(LD64ok, LD64o, uint64_t)
+A64_KEEPF(LDFk, LDF, float) A64_KEEPF(LDDk, LDD, double) A64_KEEPF(LDFok, LDFo, float) A64_KEEPF(LDDok, LDDo, double)
+#define A64_KEEPX(name, base) static inline void name(uint8_t *M, greg_t a, xmm_t *x) { xmm_t t; a64_keepv v; base(M, a, &t); \
+    memcpy(&v, &t, 16); __asm__ volatile("" : : A64_KEEPV(v)); memcpy(x, &v, 16); }
+A64_KEEPX(LDXk, LDX) A64_KEEPX(LDXok, LDXo)

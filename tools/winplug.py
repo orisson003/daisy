@@ -40,27 +40,50 @@ def pe_info(path):
 
 
 def is_plugin(path):
+    """(bits, exports) of a VST 2 DLL (VSTPluginMain, or main before 2.4) or a VST 3 module (GetPluginFactory), else None"""
     i = pe_info(path)
-    return i if i and ('VSTPluginMain' in i[1] or 'main' in i[1]) else None
+    return i if i and ('VSTPluginMain' in i[1] or 'main' in i[1] or 'GetPluginFactory' in i[1]) else None
+
+
+def bundle_module(d):
+    """the Windows module inside a VST 3 bundle (X.vst3/Contents/x86_64-win/X.vst3, or x86-win for 32-bit)"""
+    for arch in ('x86_64-win', 'x86-win'):
+        a = os.path.join(d, 'Contents', arch)
+        if os.path.isdir(a):
+            for f in sorted(os.listdir(a)):
+                if f.lower().endswith(('.vst3', '.dll')) and os.path.isfile(os.path.join(a, f)) and is_plugin(os.path.join(a, f)): return os.path.join(a, f)
+    return None
 
 
 def scan(paths):
     out = []
     for p in paths:
         if os.path.isfile(p):
-            if p.lower().endswith('.dll') and (i := is_plugin(p)): out.append((i[0], p))
+            if p.lower().endswith(('.dll', '.vst3')) and (i := is_plugin(p)): out.append((i[0], p))
             continue
+        if p.rstrip('/').lower().endswith('.vst3') and (m := bundle_module(p)):   # a VST 3 bundle given itself
+            out.append((is_plugin(m)[0], m)); continue
         base = p.rstrip('/').count('/')
         for root, dirs, files in os.walk(p):
             if root.count('/') - base >= 3: dirs[:] = []
-            dirs[:] = [d for d in dirs if not d.startswith('.') and not d.endswith(('.app', '.vst', '.component'))]
+            # a VST 3 bundle is taken whole (its module inside), never walked into
+            for d in [d for d in dirs if d.lower().endswith('.vst3')]:
+                if (m := bundle_module(os.path.join(root, d))): out.append((is_plugin(m)[0], m))
+            dirs[:] = [d for d in dirs if not d.startswith('.') and not d.endswith(('.app', '.vst', '.component')) and not d.lower().endswith('.vst3')]
             for f in sorted(files):
-                if f.lower().endswith('.dll') and (i := is_plugin(os.path.join(root, f))): out.append((i[0], os.path.join(root, f)))
+                if f.lower().endswith(('.dll', '.vst3')) and (i := is_plugin(os.path.join(root, f))): out.append((i[0], os.path.join(root, f)))
     return out
 
 
 def stage(dll, dest):
     src = os.path.dirname(os.path.abspath(dll)); os.makedirs(dest, exist_ok=True)
+    # a module inside a VST 3 bundle: the module and its bundle's Resources (moduleinfo.json, pictures)
+    up = os.path.dirname(os.path.dirname(src))
+    if os.path.basename(os.path.dirname(src)) == 'Contents' and up.lower().endswith('.vst3'):
+        shutil.copy2(dll, os.path.join(dest, os.path.basename(dll)))
+        res = os.path.join(up, 'Contents', 'Resources')
+        if os.path.isdir(res): shutil.copytree(res, os.path.join(dest, 'Resources'), symlinks=True, dirs_exist_ok=True)
+        return
     for f in os.listdir(src):
         s = os.path.join(src, f)
         if f.startswith('.'): continue

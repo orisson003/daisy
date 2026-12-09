@@ -278,9 +278,10 @@ NATIVE(kernel32, LeaveCriticalSection, 1) {
 
 /* ---------------- waitable objects ---------------- */
 typedef struct { int manual, signaled; int32_t count, max; uint32_t owner; int rec; uint32_t exitcode; pthread_t th;
-                 uint32_t start, param, suspended; uint8_t *teb; } wobj;
+                 uint32_t start, param, suspended; uint8_t *teb; struct pe2_ts *ts; } wobj;
 static pthread_mutex_t g_wl = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_wc = PTHREAD_COND_INITIALIZER;
 static void wake(void) { pthread_cond_broadcast(&g_wc); }
+#include "tstate.h"      /* pe2_ts: the collector's stop, by handshake (its own C selftest) */
 
 NATIVE(kernel32, CreateEventA, 4) { wobj *o = calloc(1, sizeof *o); o->manual = a[1]; o->signaled = a[2]; set_last_error(0); return h_new(H_EVENT, o); }
 NATIVE(kernel32, CreateEventW, 4) { wobj *o = calloc(1, sizeof *o); o->manual = a[1]; o->signaled = a[2]; set_last_error(0); return h_new(H_EVENT, o); }
@@ -351,8 +352,10 @@ NATIVE(kernel32, WaitForSingleObject, 2) {
 NATIVE(kernel32, WaitForMultipleObjects, 4) { return wait_many(a[0], P(a[1]), a[2], a[3]); }
 
 /* ---------------- threads ---------------- */
+static pe2_ts *ts_adopt(pe2_ts *ts);
 static void *thread_main(void *arg) {
     wobj *o = arg;
+    ts_adopt(o->ts);
     pe2_teb = o->teb;
     *teb32(TEB_TID) = (uint32_t)pthread_mach_thread_np(pthread_self());
     pthread_mutex_lock(&g_wl);
@@ -367,7 +370,7 @@ static __thread wobj *t_self;
 NATIVE(kernel32, CreateThread, 6) {
     wobj *o = calloc(1, sizeof *o);
     o->start = a[2]; o->param = a[3]; o->suspended = (a[4] & 4) != 0; o->exitcode = 259;
-    o->teb = pe2_new_teb(a[1]);
+    o->teb = pe2_new_teb(a[1]); o->ts = calloc(1, sizeof *o->ts);
     uint32_t h = h_new(H_THREAD, o);
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 1 << 20);
     if (pthread_create(&o->th, &at, thread_main, o)) { h_close(h); set_last_error(8); return 0; }
@@ -386,17 +389,85 @@ static wobj *thread_obj(uint32_t h) {
     if (h == 0xfffffffe) { for (uint32_t i = 0x1000; i < 0x1000 + 4 * 65536; i += 4) { wobj *o = h_get(i, H_THREAD); if (o && o->teb == pe2_teb) return o; } return 0; }
     return h_get(h, H_THREAD);
 }
+/* A program that carries a Mono runtime (a 32-bit Unity game, docs/UNITY.md 7) needs more: Boehm's collector, built
+   for Windows, stops every other thread with SuspendThread and reads its registers with GetThreadContext before it
+   scans the stacks. With a Mono runtime loaded, SuspendThread on another thread really stops it, by a handshake like
+   Mono's own safepoints rather than by stopping it wherever it happens to be:
+
+   - Every thread that runs program code has a pe2_ts. Its `guest` flag is 1 while the thread runs program code and 0
+     while it is in DAISY's own code (a native function, or not yet started, or parked). pe2_dispatch clears it around
+     every native call, pe2_callback sets it around every call into the program.
+   - A thread in a native is left running: it may hold malloc's or the heap's lock, and stopping it there hung the
+     collector the first time the collector itself needed that lock. Its program state cannot change while it is
+     there; on its way back to program code it sees `poll` and parks until it is resumed.
+   - A thread in program code: on x86-64 it is stopped with thread_suspend (the rewritten code keeps eax..edi in
+     rax..rdi, so its registers are exact wherever it stops; it holds no runtime lock in program code). If it turns
+     out to have just left for a native, it is let go again and parks on its way back. On arm64 the lifted code reaches
+     a safepoint (every loop back-edge and every dispatch: a64_safepoint) within a few blocks, stores its registers
+     there and parks, so its register file is exact; it is never stopped mid-block.
+   The flag and `poll` are a Dekker pair (each side stores its own, then loads the other's, sequentially consistent),
+   so a thread crossing between program code and a native at the moment of the stop is caught on one side or the
+   other. A thread that has ended answers SuspendThread with ERROR_ACCESS_DENIED: its pe2_ts held its own send right
+   to the thread's port (never a name read back from the TEB, which the kernel can give to another thread after this
+   one ends), released only after `exited` is set under g_wl. Without a Mono runtime the counting above is all. */
+static int real_suspend(void) {
+    static int on; if (on) return 1;
+    static const char *const rt[] = {"mono-2.0-bdwgc.dll", "mono-2.0-sgen.dll", "mono.dll"};
+    for (int i = 0; i < 3; i++) if (pe2_module_by_name(rt[i])) return on = 1;
+    return 0;
+}
+static int ended(const wobj *o) { return o->signaled || (o->ts && o->ts->exited); }
 NATIVE(kernel32, ResumeThread, 1) {
     wobj *o = thread_obj(a[0]); if (!o) return 0xffffffff;
-    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended; if (prev) o->suspended--; if (!o->suspended) wake(); pthread_mutex_unlock(&g_wl);
+    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended; if (prev) o->suspended--;
+    if (o->ts && o->ts->hard && !--o->ts->hard) unstop(o->ts);
+    if (!o->suspended) wake(); pthread_mutex_unlock(&g_wl);
     return prev;
 }
 NATIVE(kernel32, SuspendThread, 1) {
     wobj *o = thread_obj(a[0]); if (!o) return 0xffffffff;
-    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended++;
+    int real = o->teb != pe2_teb && real_suspend();
+    pthread_mutex_lock(&g_wl);
+    if (o->teb != pe2_teb && ended(o)) { pthread_mutex_unlock(&g_wl); set_last_error(5); return 0xffffffff; }   /* ERROR_ACCESS_DENIED */
+    uint32_t prev = o->suspended++;
     if (o->teb == pe2_teb) while (o->suspended) pthread_cond_wait(&g_wc, &g_wl);
+    else if (real && o->ts && !o->ts->hard++) stop(o->ts);
     pthread_mutex_unlock(&g_wl);
     return prev;
+}
+/* CONTEXT (x86): ContextFlags 0x00, Dr0-7, FloatSave, segments 0x8c-0x98, Edi 0x9c Esi 0xa0 Ebx 0xa4 Edx 0xa8 Ecx 0xac
+   Eax 0xb0 Ebp 0xb4 Eip 0xb8 SegCs 0xbc EFlags 0xc0 Esp 0xc4 SegSs 0xc8, 716 bytes. The registers of a thread this
+   runtime really stopped (above); zeros for any other, as before.
+   x86-64, stopped in program code: the low 32 bits of each 64-bit register (rewrite.py keeps eax..edi in rax..rdi and
+   the stack below 4 GB). x86-64, in a native or parked: natives run on the program's stack, the bridge pushed esi/edi,
+   pe2_dispatch's prologue saves ebx and ebp there (eax/ecx/edx are dead across a stdcall), so esp is answered as the
+   stack's bottom (TEB StackLimit) and the scan covers them all.
+   arm64: the lifted code's register file, exact (stored at the safepoint, or at the native call). */
+NATIVE(kernel32, GetThreadContext, 2) {
+    uint8_t *c = P(a[1]); memset(c + 4, 0, 712);
+    wobj *o = thread_obj(a[0]); pe2_ts *ts = o ? o->ts : 0;
+    if (!ts || o->teb == pe2_teb) return 1;
+    pthread_mutex_lock(&g_wl); int how = ts->hard ? ts->how : 0; pthread_mutex_unlock(&g_wl);
+    if (!how) return 1;
+    const struct { int off; uint32_t v; } seg[] = {{0xc0, 0x202}, {0xbc, 0x23}, {0xc8, 0x2b}, {0x8c, 0x2b}, {0x90, 0x53}, {0x94, 0x2b}, {0x98, 0x2b}};
+    for (unsigned i = 0; i < sizeof seg / sizeof *seg; i++) memcpy(c + seg[i].off, &seg[i].v, 4);
+#if defined(__x86_64__)
+    if (how == 1) {
+        x86_thread_state64_t s; mach_msg_type_number_t n = x86_THREAD_STATE64_COUNT;
+        if (thread_get_state(ts->port, x86_THREAD_STATE64, (thread_state_t)&s, &n) == KERN_SUCCESS) {
+            const struct { int off; uint64_t v; } r[] = {{0x9c, s.__rdi}, {0xa0, s.__rsi}, {0xa4, s.__rbx}, {0xa8, s.__rdx}, {0xac, s.__rcx}, {0xb0, s.__rax},
+                {0xb4, s.__rbp}, {0xb8, s.__rip}, {0xc0, s.__rflags}, {0xc4, s.__rsp}};
+            for (unsigned i = 0; i < sizeof r / sizeof *r; i++) { uint32_t v = (uint32_t)r[i].v; memcpy(c + r[i].off, &v, 4); }
+        }
+    } else { uint32_t lim = o->teb ? ((const uint32_t *)o->teb)[TEB_STACKLIM / 4] : 0; memcpy(c + 0xc4, &lim, 4); }
+#elif defined(__aarch64__)
+    uint32_t g[9]; int pe2_guest_regs(const void *cpu, uint32_t out[9]);
+    if (ts->cpu && pe2_guest_regs(ts->cpu, g)) {
+        static const int off[9] = {0xb0, 0xac, 0xa8, 0xa4, 0xc4, 0xb4, 0xa0, 0x9c, 0xb8};   /* eax ecx edx ebx esp ebp esi edi eip */
+        for (int k = 0; k < 9; k++) memcpy(c + off[k], &g[k], 4);
+    }
+#endif
+    return 1;
 }
 NATIVE(kernel32, ExitThread, 1) {
     (void)t_self; pe2_thread_attach(0);
@@ -450,7 +521,7 @@ NATIVE(kernel32, QueueUserAPC, 3) {   /* (fn, thread, data): this thread only; a
 NATIVE(kernel32, SwitchToThread, 0) { sched_yield(); return 1; }
 NATIVE(kernel32, DuplicateHandle, 7) {
     uint32_t src = a[1];
-    if (src == 0xfffffffe) { wobj *o = calloc(1, sizeof *o); o->teb = pe2_teb; o->exitcode = 259; src = h_new(H_THREAD, o); }
+    if (src == 0xfffffffe) { wobj *o = calloc(1, sizeof *o); o->teb = pe2_teb; o->ts = pe2_ts_self(); o->exitcode = 259; src = h_new(H_THREAD, o); }
     if (a[3]) *(uint32_t *)P(a[3]) = src;
     return 1;
 }
@@ -641,19 +712,32 @@ NATIVE(kernel32, RemoveVectoredExceptionHandler, 1) {
 NATIVE(kernel32, AddVectoredContinueHandler, 2) { return a[1]; }
 NATIVE(kernel32, RemoveVectoredContinueHandler, 1) { return 1; }
 NATIVE(user32, DisableProcessWindowsGhosting, 0) { return 0; }
+/* The records a raise hands to the program's handlers (EXCEPTION_RECORD, CONTEXT, the dispatcher context and
+   EXCEPTION_POINTERS) must be at addresses the program can read. On x86-64 a native runs on the program's own stack,
+   so its locals are. On arm64 a native runs on the host stack, outside the program's 4 GB: the records are carved
+   below the program's stack pointer, where Windows puts them (runtime/arm64/glue.c a64_guest_alloca: the handlers
+   then run below them, and the native's return gives the stack pointer back). Before this the arm64 handlers were
+   handed host addresses cut to 32 bits. */
+typedef struct { uint32_t rec[20], ctx[180], disp, ptrs[2]; } seh32;
+#if defined(__aarch64__)
+uint32_t a64_guest_alloca(uint32_t n);
+#define SEH32(name) seh32 *name = P(a64_guest_alloca(sizeof(seh32))); memset(name, 0, sizeof(seh32))
+#else
+#define SEH32(name) seh32 name##_ = {{0}}, *name = &name##_
+#endif
 NATIVE(kernel32, RaiseException, 4) {
-    uint32_t rec[20] = {0}, ctx[180] = {0}, disp = 0;
+    SEH32(S); uint32_t *rec = S->rec, *ctx = S->ctx, *disp = &S->disp;
     rec[0] = a[0]; rec[1] = a[1] & 1; rec[4] = a[2] > 15 ? 15 : a[2];
     for (uint32_t i = 0; i < rec[4]; i++) rec[5 + i] = ((uint32_t *)P(a[3]))[i];
     ctx[0] = 0x10007;
     if (trace()) fprintf(stderr, "pe2: RaiseException %#x\n", a[0]);
     uint32_t veh[16]; pthread_mutex_lock(&g_veh32_m); int nv = g_nveh32; memcpy(veh, g_veh32, sizeof veh); pthread_mutex_unlock(&g_veh32_m);
     for (int i = 0; i < nv; i++) {   /* EXCEPTION_POINTERS; -1 = EXCEPTION_CONTINUE_EXECUTION */
-        uint32_t ptrs[2] = {A32(rec), A32(ctx)}, arg = A32(ptrs);
+        S->ptrs[0] = A32(rec); S->ptrs[1] = A32(ctx); uint32_t arg = A32(S->ptrs);
         if ((int32_t)(uint32_t)pe2_callback(veh[i], &arg, 1) == -1) return 0;
     }
     for (uint32_t f = *teb32(TEB_SEH); f != 0xffffffff && f; f = ((uint32_t *)P(f))[0]) {
-        uint32_t args[4] = {A32(rec), f, A32(ctx), A32(&disp)};
+        uint32_t args[4] = {A32(rec), f, A32(ctx), A32(disp)};
         uint32_t r = (uint32_t)pe2_callback(((uint32_t *)P(f))[1], args, 4);
         if (r == 0) return 0;           /* ExceptionContinueExecution */
         if (r != 1) break;              /* nested / collided: give up */
@@ -662,13 +746,13 @@ NATIVE(kernel32, RaiseException, 4) {
     fflush(0); _exit(74);
 }
 NATIVE(kernel32, RtlUnwind, 4) {
-    uint32_t rec_local[20] = {0}, ctx[180] = {0}, disp = 0;
-    uint32_t *rec = a[2] ? P(a[2]) : rec_local;
+    SEH32(S); uint32_t *ctx = S->ctx, *disp = &S->disp;
+    uint32_t *rec = a[2] ? P(a[2]) : S->rec;
     if (!a[2]) rec[0] = 0xc0000027;
     rec[1] |= a[0] ? 2 : 6;            /* EXCEPTION_UNWINDING (| EXIT_UNWIND) */
     uint32_t f = *teb32(TEB_SEH);
     while (f != 0xffffffff && f && f != a[0]) {
-        uint32_t args[4] = {A32(rec), f, A32(ctx), A32(&disp)};
+        uint32_t args[4] = {A32(rec), f, A32(ctx), A32(disp)};
         pe2_callback(((uint32_t *)P(f))[1], args, 4);
         f = ((uint32_t *)P(f))[0];
         *teb32(TEB_SEH) = f;

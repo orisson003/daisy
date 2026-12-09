@@ -168,7 +168,7 @@ static w64win *mkdlg(void *inst, const uint8_t *t, w64win *own, dproc f, int64_t
 U(CreateDialogIndirectParamW, void *, void *i, const uint8_t *t, void *o, void *f, int64_t l) { return mkdlg(i, t, W(o), f, l); } U(CreateDialogIndirectParamA, void *, void *i, const uint8_t *t, void *o, void *f, int64_t l) { return mkdlg(i, t, W(o), f, l); }
 U(CreateDialogParamW, void *, void *i, const uint16_t *n, void *o, void *f, int64_t l) { return mkdlg(i, rget(i, 5, n, 0), W(o), f, l); } U(CreateDialogParamA, void *, void *i, const char *n, void *o, void *f, int64_t l) { uint16_t b[256]; return mkdlg(i, rget(i, 5, anm(n, b), 0), W(o), f, l); }
 static int isdlg(w64win *d, msg64 *o);
-static int64_t rundlg(void *i, const uint8_t *t, w64win *own, void *f, int64_t l) { w64win *o = own ? top(own) : 0; w64win *pf = W(g_focus); int was = 0; w64win *d = mkdlg(i, t, own, f, l); if (!d) return -1; int end = *(int32_t *)(d->xb + 28); if (!end) { if (o && !(o->style & 0x08000000)) { was = 1; w_user32_EnableWindow(o, 0); } if (!d->shown) showwin(d, 5); msg64 q; while (W(d) && !*(int32_t *)(d->xb + 28)) { if (!get(&q, 0, 0, 0)) { g_quit_t = self(); g_quit = (int)q.w; break; } if (isdlg(d, &q)) continue; w_user32_TranslateMessage(&q); disp(&q); } } int64_t r = W(d) ? *(int64_t *)(d->xb + 16 + 16 + 0) : 0; if (was) w_user32_EnableWindow(o, 1); if (W(d)) destroywin(d); if (o && o->shown) { if (W(pf) && top(pf) == o) o->lastf = pf; activate(o); } return r; }
+static int64_t rundlg(void *i, const uint8_t *t, w64win *own, void *f, int64_t l) { w64win *o = own ? top(own) : 0; w64win *pf = W(g_focus); int was = 0; w64win *d = mkdlg(i, t, own, f, l); if (!d) return -1; int end = *(int32_t *)(d->xb + 28); if (!end) { if (o && !(o->style & 0x08000000)) { was = 1; w_user32_EnableWindow(o, 0); } if (!d->shown) showwin(d, 5); msg64 q; while (W(d) && !*(int32_t *)(d->xb + 28)) { if (!get(&q, 0, 0, 0)) { w_user32_PostQuitMessage((int)q.w); break; } if (isdlg(d, &q)) continue; w_user32_TranslateMessage(&q); disp(&q); } } int64_t r = W(d) ? *(int64_t *)(d->xb + 16 + 16 + 0) : 0; if (was) w_user32_EnableWindow(o, 1); if (W(d)) destroywin(d); if (o && o->shown) { if (W(pf) && top(pf) == o) o->lastf = pf; activate(o); } return r; }
 U(EndDialog, int, void *h, int64_t r) { w64win *d = W(h); if (!d) return 0; *(int32_t *)(d->xb + 28) = 1; *(int64_t *)(d->xb + 32) = r; if (W(d->owner)) d->owner->style &= ~0; showwin(d, 0); return 1; }
 U(DialogBoxIndirectParamW, int64_t, void *i, const uint8_t *t, void *o, void *f, int64_t l) { return rundlg(i, t, W(o), f, l); } U(DialogBoxIndirectParamA, int64_t, void *i, const uint8_t *t, void *o, void *f, int64_t l) { return rundlg(i, t, W(o), f, l); }
 U(DialogBoxParamW, int64_t, void *i, const uint16_t *n, void *o, void *f, int64_t l) { return rundlg(i, rget(i, 5, n, 0), W(o), f, l); } U(DialogBoxParamA, int64_t, void *i, const char *n, void *o, void *f, int64_t l) { uint16_t b[256]; return rundlg(i, rget(i, 5, anm(n, b), 0), W(o), f, l); }
@@ -233,12 +233,50 @@ U(GetClipboardData, void *, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i
 U(IsClipboardFormatAvailable, int, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return 1; if (f != 13 && f != 1) return 0; __block int has = 0; on_main(^{ has = [UIPasteboard generalPasteboard].hasStrings ? 1 : 0; }); return has; }
 #else
 static void cbsync(void) { NSInteger c = [NSPasteboard generalPasteboard].changeCount; if (c != g_cbc) { g_ncb = 0; g_cbc = c; } }
+/* the window station: WinForms asks it whether the program is interactive (UOI_FLAGS, WSF_VISIBLE), and without an
+   answer refused every modal dialog ("not running in UserInteractive mode") */
+/* the last error, in the TEB: menu.h has no err() of its own, and the name reached the C library's err(3), which
+   prints and exits (a program asking a window station's size quit) */
+static void uerr(uint32_t e) { uint8_t *t = (uint8_t *)w64_teb(); if (t) *(uint32_t *)(t +
+#ifdef DAISY_W32
+    0x34
+#else
+    0x68
+#endif
+    ) = e; }
+U(GetProcessWindowStation, void *, void) { return (void *)(uint64_t)0x5157; }
+U(GetUserObjectInformationW, int, void *h, int idx, void *o, uint32_t n, uint32_t *need) { if (idx == 1) { if (need) *need = 12; if (!o || n < 12) { uerr(122); return 0; } uint32_t *f = o; f[0] = 0; f[1] = 0; f[2] = 1; return 1; }
+    if (idx == 2 || idx == 3) { static const uint16_t nm[] = u"WinSta0"; uint32_t k = sizeof nm; if (need) *need = k; if (!o || n < k) { uerr(122); return 0; } memcpy(o, nm, k); return 1; } uerr(87); return 0; }
 U(OpenClipboard, int, void *w) { cbsync(); return 1; } U(CloseClipboard, int, void) { return 1; }
-U(EmptyClipboard, int, void) { [[NSPasteboard generalPasteboard] clearContents]; g_ncb = 0; g_cbc = [NSPasteboard generalPasteboard].changeCount; return 1; }
+/* The Mac pasteboard holds several kinds at once, as the Windows clipboard holds several formats: EmptyClipboard
+   clears it and each SetClipboardData after it adds its kind (an image's PNG beside its text). A program that sets
+   data without emptying first replaces the pasteboard, as before. g_owncc: the pasteboard generation our own
+   EmptyClipboard (or first write) started. */
+static NSInteger g_owncc = -1;
+static NSPasteboard *cb_write(void) { NSPasteboard *p = [NSPasteboard generalPasteboard]; if (p.changeCount != g_owncc) { [p clearContents]; g_owncc = p.changeCount; } return p; }
+static int cf_named(uint32_t f, const char *n) { return f >= 0xc200 && f < 0xc200u + g_ncf && !strcasecmp(g_cfn[f - 0xc200], n); }
+U(EmptyClipboard, int, void) { [[NSPasteboard generalPasteboard] clearContents]; g_ncb = 0; g_cbc = g_owncc = [NSPasteboard generalPasteboard].changeCount; return 1; }
 static void *galloc(uint64_t n) { WINAPI64 void *(*f)(uint32_t, uint64_t) = w64_native_fn("KERNEL32.dll", "GlobalAlloc"); return f(0x42, n); } static void *glock(void *h) { WINAPI64 void *(*f)(void *) = w64_native_fn("KERNEL32.dll", "GlobalLock"); return f(h); }
-U(SetClipboardData, void *, uint32_t f, void *h) { if (!h) return 0; if (f == 13) { clipput(glock(h), wl(glock(h))); } else if (f == 1) { uint16_t *t = w16(glock(h)); int have = 0; for (int i = 0; i < g_ncb; i++) have |= g_cb[i].f == 13; if (!have) clipput(t, wl(t)); free(t); } g_cbc = [NSPasteboard generalPasteboard].changeCount; for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) { g_cb[i].h = h; return h; } if (g_ncb < 32) { g_cb[g_ncb].f = f; g_cb[g_ncb++].h = h; } for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->cblis) post(g_w[i], 0x31d, 0, 0); return h; }
-U(GetClipboardData, void *, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return g_cb[i].h; if (f == 13 || f == 1) { uint16_t *s = clipget(); if (!s) return 0; int n = wl(s); void *h = galloc(2 * n + 2); if (f == 13) memcpy(glock(h), s, 2 * n + 2); else nrw(s, glock(h), n + 1); free(s); return h; } return 0; }
-U(IsClipboardFormatAvailable, int, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return 1; return (f == 13 || f == 1) && [[NSPasteboard generalPasteboard] availableTypeFromArray:@[NSPasteboardTypeString]] != nil; }
+static uint64_t gsize(void *h) { WINAPI64 uint64_t (*f)(void *) = w64_native_fn("KERNEL32.dll", "GlobalSize"); return f ? f(h) : 0; }
+static void cb_text(const uint16_t *s, int n) { NSString *q = [[NSString stringWithCharacters:s length:n] stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]; [cb_write() setString:q forType:NSPasteboardTypeString]; }
+/* an image the program puts on the clipboard as PNG (the registered "PNG" format: Greenshot, Office, browsers) goes on
+   the Mac pasteboard as PNG and TIFF, so any Mac program can paste it */
+static void cb_png(void *h) {
+    uint64_t n = gsize(h); const void *p = glock(h); if (!p || !n) return;
+    NSData *d = [NSData dataWithBytes:p length:n]; NSPasteboard *pb = cb_write(); [pb setData:d forType:NSPasteboardTypePNG];
+    NSBitmapImageRep *r = [NSBitmapImageRep imageRepWithData:d]; NSData *t = r ? [r TIFFRepresentation] : nil; if (t) [pb setData:t forType:NSPasteboardTypeTIFF]; }
+/* the pasteboard's image as PNG bytes (a screenshot, an image copied in another program), nil when it has none */
+static NSData *cb_png_from_mac(void) {
+    NSPasteboard *pb = [NSPasteboard generalPasteboard]; NSData *d = [pb dataForType:NSPasteboardTypePNG]; if (d) return d;
+    NSData *t = [pb dataForType:NSPasteboardTypeTIFF]; if (!t) return nil;
+    NSBitmapImageRep *r = [NSBitmapImageRep imageRepWithData:t]; return r ? [r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil; }
+U(SetClipboardData, void *, uint32_t f, void *h) { if (!h) return 0; if (f == 13) { const uint16_t *t = glock(h); cb_text(t, wl(t)); } else if (f == 1) { uint16_t *t = w16(glock(h)); int have = 0; for (int i = 0; i < g_ncb; i++) have |= g_cb[i].f == 13; if (!have) cb_text(t, wl(t)); free(t); } else if (cf_named(f, "PNG")) cb_png(h); g_cbc = [NSPasteboard generalPasteboard].changeCount; for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) { g_cb[i].h = h; return h; } if (g_ncb < 32) { g_cb[g_ncb].f = f; g_cb[g_ncb++].h = h; } for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->cblis) post(g_w[i], 0x31d, 0, 0); return h; }
+U(GetClipboardData, void *, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return g_cb[i].h;
+    if (cf_named(f, "PNG")) { NSData *d = cb_png_from_mac(); if (!d) return 0; void *h = galloc(d.length); memcpy(glock(h), d.bytes, d.length); return h; }
+    if (f == 13 || f == 1) { uint16_t *s = clipget(); if (!s) return 0; int n = wl(s); void *h = galloc(2 * n + 2); if (f == 13) memcpy(glock(h), s, 2 * n + 2); else nrw(s, glock(h), n + 1); free(s); return h; } return 0; }
+U(IsClipboardFormatAvailable, int, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return 1;
+    if (cf_named(f, "PNG")) return [[NSPasteboard generalPasteboard] availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] != nil;
+    return (f == 13 || f == 1) && [[NSPasteboard generalPasteboard] availableTypeFromArray:@[NSPasteboardTypeString]] != nil; }
 #endif
 U(EnumClipboardFormats, uint32_t, uint32_t f) { cbsync(); if (!f) return g_ncb ? g_cb[0].f : w_user32_IsClipboardFormatAvailable(13) ? 13 : 0; for (int i = 0; i + 1 < g_ncb; i++) if (g_cb[i].f == f) return g_cb[i + 1].f; return 0; }
 U(CountClipboardFormats, int, void) { cbsync(); return g_ncb; } U(GetClipboardOwner, void *, void) { return 0; } U(AddClipboardFormatListener, int, void *h) { if (W(h)) W(h)->cblis = 1; return 1; } U(RemoveClipboardFormatListener, int, void *h) { if (W(h)) W(h)->cblis = 0; return 1; }
@@ -337,9 +375,10 @@ W64(comctl32, CreateToolbarEx, void *, void *h, uint32_t st, uint32_t id, int nb
 W64(comctl32, CreateStatusWindowW, void *, int st, const uint16_t *t, void *h, uint32_t id) { return mkwin("msctls_statusbar32", 1, 0, 0, st, 0, 0, 100, 22, W(h), (void *)(uint64_t)id, 0, 0); }
 W64(comctl32, PropertySheetW, int64_t, void *p) { fprintf(stderr, "w64: property sheet not built\n"); return -1; }
 /* ---- the rest of a desktop program's needs */
-U(SendInput, uint32_t, uint32_t n, void *p, int s) { return n; } U(mouse_event, void, uint32_t f, uint32_t x, uint32_t y, uint32_t d, uint64_t e) {} U(keybd_event, void, uint8_t k, uint8_t s, uint32_t f, uint64_t e) {}
+static uint32_t w64_sendinput(uint32_t n, const uint8_t *in, int size); static void inject_key(uint32_t vk, uint32_t scan, uint32_t fl); static void inject_mouse(int32_t dx, int32_t dy, uint32_t data, uint32_t fl);
+U(SendInput, uint32_t, uint32_t n, void *p, int s) { return w64_sendinput(n, p, s); } U(mouse_event, void, uint32_t f, uint32_t x, uint32_t y, uint32_t d, uint64_t e) { inject_mouse((int32_t)x, (int32_t)y, d, f); } U(keybd_event, void, uint8_t k, uint8_t s, uint32_t f, uint64_t e) { inject_key(k, s, f); }
 #if TARGET_OS_IOS
-U(GetMessagePos, uint32_t, void) { return ((uint32_t)(uint16_t)(int)g_my) << 16 | (uint16_t)(int)g_mx; }
+U(GetMessagePos, uint32_t, void) { if (g_tcur_on) return (uint32_t)(uint16_t)g_tcur[1] << 16 | (uint16_t)g_tcur[0]; return ((uint32_t)(uint16_t)(int)g_my) << 16 | (uint16_t)(int)g_mx; }
 U(CloseWindow, int, void *h) { return w_user32_ShowWindow(h, 6); } U(OpenIcon, int, void *h) { return w_user32_ShowWindow(h, 9); } U(GetShellWindow, void *, void) { return 0; } U(IsMenuChar, int, void) { return 0; } U(DragDetect, int, void *w, uint64_t p) { return 0; } U(GetKeyNameTextW, int, int l, uint16_t *o, int n) { uint32_t sc = l >> 16 & 255; int v = 0; for (int i = 0; i < 128; i++) if ((km[i][1] & 0xff) == sc) v = km[i][0]; if (n > 1 && v > 32 && v < 127) { o[0] = v; o[1] = 0; return 1; } if (n) o[0] = 0; return 0; }
 W64(comdlg32, ChooseColorW, int, uint8_t *p) { (void)p; return 0; }
 W64(comdlg32, PrintDlgW, int, void *p) { return 0; } W64(comdlg32, PrintDlgExW, uint32_t, void *p) { return 0x80004001u; } W64(comdlg32, PageSetupDlgW, int, void *p) { return 0; } W64(comdlg32, CommDlgExtendedError, uint32_t, void) { return 0; } W64(comdlg32, ChooseFontW, int, void *p) { return 0; }
@@ -347,7 +386,7 @@ static NSString *winpath(NSString *u) { const char *r = getenv("W64_ROOT"); if (
 static NSURL *macdir(const uint16_t *s) { char b[1024], p[1024]; int w64_wide(const uint16_t *, char *, int), w64_hpath(const char *, char *, int); return s && *s && w64_wide(s, b, 1024) && w64_hpath(b, p, 1024) ? [NSURL fileURLWithPath:[NSString stringWithUTF8String:p]] : nil; }
 static NSArray *filepanel(int save, int multi, int folder, NSString *title, NSURL *dir, NSString *name) { (void)save; (void)multi; (void)folder; (void)title; (void)dir; (void)name; return nil; }
 #else
-U(GetMessagePos, uint32_t, void) { NSPoint m = [NSEvent mouseLocation]; return ((uint32_t)(uint16_t)(w64_screen().height - m.y)) << 16 | (uint16_t)m.x; }
+U(GetMessagePos, uint32_t, void) { if (g_tcur_on) return (uint32_t)(uint16_t)g_tcur[1] << 16 | (uint16_t)g_tcur[0]; NSPoint m = [NSEvent mouseLocation]; return ((uint32_t)(uint16_t)(w64_screen().height - m.y)) << 16 | (uint16_t)m.x; }
 U(CloseWindow, int, void *h) { return w_user32_ShowWindow(h, 6); } U(OpenIcon, int, void *h) { return w_user32_ShowWindow(h, 9); } U(GetShellWindow, void *, void) { return 0; } U(IsMenuChar, int, void) { return 0; } U(DragDetect, int, void *w, uint64_t p) { return 0; } U(GetKeyNameTextW, int, int l, uint16_t *o, int n) { uint32_t sc = l >> 16 & 255; int v = 0; for (int i = 0; i < 128; i++) if ((km[i][1] & 0xff) == sc) v = km[i][0]; if (n > 1 && v > 32 && v < 127) { o[0] = v; o[1] = 0; return 1; } if (n) o[0] = 0; return 0; }
 W64(comdlg32, ChooseColorW, int, uint8_t *p) { __block int ok = 0; __block uint32_t c = I32(p, 24); on_main(^{ NSColorPanel *cp = [NSColorPanel sharedColorPanel]; cp.color = [NSColor colorWithDeviceRed:(c & 255) / 255. green:(c >> 8 & 255) / 255. blue:(c >> 16 & 255) / 255. alpha:1]; NSAlert *al = [NSAlert new]; al.messageText = @"Pick a color"; [al addButtonWithTitle:@"OK"]; [al addButtonWithTitle:@"Cancel"]; NSColorWell *cw = [[NSColorWell alloc] initWithFrame:NSMakeRect(0, 0, 120, 32)]; cw.color = cp.color; al.accessoryView = cw; if ([al runModal] == NSAlertFirstButtonReturn) { NSColor *q = [cw.color colorUsingColorSpace:[NSColorSpace deviceRGBColorSpace]]; c = (uint32_t)lround(q.redComponent * 255) | (uint32_t)lround(q.greenComponent * 255) << 8 | (uint32_t)lround(q.blueComponent * 255) << 16; ok = 1; } [cp orderOut:nil]; }); if (ok) I32(p, 24) = c; return ok; }
 W64(comdlg32, PrintDlgW, int, void *p) { return 0; } W64(comdlg32, PrintDlgExW, uint32_t, void *p) { return 0x80004001u; } W64(comdlg32, PageSetupDlgW, int, void *p) { return 0; } W64(comdlg32, CommDlgExtendedError, uint32_t, void) { return 0; } W64(comdlg32, ChooseFontW, int, void *p) { return 0; }

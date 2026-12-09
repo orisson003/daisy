@@ -23,10 +23,19 @@ static int wl(const uint16_t *s) { int n = 0; while (s[n]) n++; return n; }
 /* ---- fibers: each has its own stack; the switch saves what a Windows call must keep */
 typedef struct fib { void *sp, *base, *lo, *hi; H void (*f)(void *); void *arg; uint64_t seh; } fib;
 void w64_fib_switch(void **save, void *to);
-#ifdef __aarch64__
+#if W64_LIFTED
 /* a fiber is a saved register file of the program's (w64/a64glue.c): the switch swaps it, no host stack changes */
 void a64_fiber_switch(void **save, void *to); void *a64_fiber_new(uint64_t top, uint64_t fn, uint64_t arg);
 #define w64_fib_switch(save, to) a64_fiber_switch((save), (to))
+#elif defined(__aarch64__)
+/* a .NET program on arm64: the callee-saved registers (x19-x30, d8-d15) and sp, as the arm64 convention asks */
+__asm__(".text\n.globl _w64_fib_switch\n.p2align 2\n_w64_fib_switch:\n"
+    " sub sp, sp, #160\n stp x19, x20, [sp]\n stp x21, x22, [sp, #16]\n stp x23, x24, [sp, #32]\n stp x25, x26, [sp, #48]\n"
+    " stp x27, x28, [sp, #64]\n stp x29, x30, [sp, #80]\n stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n"
+    " stp d14, d15, [sp, #144]\n mov x9, sp\n str x9, [x0]\n mov sp, x1\n"
+    " ldp x19, x20, [sp]\n ldp x21, x22, [sp, #16]\n ldp x23, x24, [sp, #32]\n ldp x25, x26, [sp, #48]\n ldp x27, x28, [sp, #64]\n"
+    " ldp x29, x30, [sp, #80]\n ldp d8, d9, [sp, #96]\n ldp d10, d11, [sp, #112]\n ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n"
+    " add sp, sp, #160\n ret\n");
 #else
 __asm__(".text\n.globl _w64_fib_switch\n_w64_fib_switch:\n push %rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $8,%rsp\n stmxcsr (%rsp)\n fnstcw 4(%rsp)\n mov %rsp,(%rdi)\n mov %rsi,%rsp\n ldmxcsr (%rsp)\n fldcw 4(%rsp)\n add $8,%rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret\n");
 #endif
@@ -36,8 +45,10 @@ K(ConvertThreadToFiber, void *, void *a) { fib *f = calloc(1, sizeof *f); f->arg
 K(ConvertThreadToFiberEx, void *, void *a, uint32_t x) { return w_KERNEL32_ConvertThreadToFiber(a); }
 K(ConvertFiberToThread, int, void) { free(CURF); CURF = 0; return 1; }
 K(CreateFiber, void *, uint64_t n, void *fn, void *a) { if (n < 1 << 18) n = 1 << 18; n = (n + 0xffff) & ~0xffffull; fib *f = calloc(1, sizeof *f); if (posix_memalign(&f->base, 16384, n)) { free(f); err(8); return 0; } f->lo = f->base; f->hi = (char *)f->base + n; f->f = fn; f->arg = a; /* 11 slots, not 10: fenter must start with rsp = 8 mod 16 as after a call, or the first aligned spill faults (movaps in SwitchToFiber) */ uint64_t *s = (uint64_t *)f->hi - 11; memset(s, 0, 88); uint32_t mx = 0x1f80; uint16_t cw = 0x37f; memcpy(s, &mx, 4); memcpy((char *)s + 4, &cw, 2); s[7] = (uint64_t)fenter; f->sp = s;
-#ifdef __aarch64__
+#if W64_LIFTED
     f->sp = a64_fiber_new((uint64_t)f->hi, (uint64_t)fn, (uint64_t)a);
+#elif defined(__aarch64__)   /* the frame w64_fib_switch restores: x30 (slot 11) = fenter, every other register 0 */
+    { uint64_t *q = (uint64_t *)(((uintptr_t)f->hi - 160) & ~(uintptr_t)15); memset(q, 0, 160); q[11] = (uint64_t)(uintptr_t)fenter; f->sp = q; }
 #endif
     return f; }
 K(CreateFiberEx, void *, uint64_t c, uint64_t n, uint32_t fl, void *fn, void *a) { return w_KERNEL32_CreateFiber(n ? n : c, fn, a); }
@@ -98,12 +109,42 @@ void *w64_rezero(void *p, uint64_t n, int zero), *w64_zslack(void *q, uint64_t n
 K(GlobalReAlloc, void *, void *p, uint64_t n, uint32_t f) { if (f & 0x80) return p; return w64_rezero(p, n, f & 0x40); }   /* GMEM_MODIFY: flags only; GMEM_ZEROINIT clears the growth */
 K(lstrcpynW, uint16_t *, uint16_t *d, const uint16_t *s, int n) { int i = 0; for (; i < n - 1 && s[i]; i++) d[i] = s[i]; if (n > 0) d[i] = 0; return d; }
 /* ---- timer queues and thread-pool work */
-typedef struct { H void (*f)(void *, uint8_t); void *a; uint32_t due, per; volatile int dead; } tmr;
-static H uint32_t trunq(void *p) { tmr *t = p; usleep(t->due * 1000); do { if (t->dead) break; t->f(t->a, 1); if (t->per) usleep(t->per * 1000); } while (t->per); return 0; }
+/* A deleted timer's callback never starts again, and DeleteTimerQueueTimer with INVALID_HANDLE_VALUE waits for one
+   that is running, as on Windows: programs free the callback's data right after the call (it ran on freed data).
+   A delete from inside the callback itself does not wait (it would wait for itself). */
+/* Each firing is due at a time worked out from the first (start + due + k * period), not "sleep the period after the
+   callback": a 16 ms timer whose callback took 4 ms fired every 20 ms. ChangeTimerQueueTimer takes effect at once,
+   for a waiting timer too (it changed only the period, after the next sleep), and re-arms one that already ended. */
+typedef struct { H void (*f)(void *, uint8_t); void *a; uint32_t due, per; int dead, running, ended, gen; uint64_t next; pthread_t th; pthread_mutex_t m; pthread_cond_t c; } tmr;
+static uint64_t tnow(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static H uint32_t trunq(void *p) {
+    tmr *t = p; t->th = pthread_self();
+    pthread_mutex_lock(&t->m);
+    for (;;) {
+        while (!t->dead) { uint64_t now = tnow(); if (now >= t->next) break; uint64_t d = t->next - now; struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)}; pthread_cond_timedwait_relative_np(&t->c, &t->m, &ts); }
+        if (t->dead) break;
+        t->running = 1; int g = t->gen; pthread_mutex_unlock(&t->m);
+        t->f(t->a, 1);
+        pthread_mutex_lock(&t->m); t->running = 0; pthread_cond_broadcast(&t->c);
+        if (t->gen != g) continue;   /* changed while it ran: the new times stand */
+        if (!t->per) break;
+        t->next += (uint64_t)t->per * 1000000ull; uint64_t now = tnow(); if (t->next < now) t->next = now;   /* a late callback does not fire a burst to catch up */
+    }
+    t->ended = 1; pthread_mutex_unlock(&t->m);
+    return 0; }   /* the record stays allocated: a handle the program still holds must stay readable */
 K(CreateTimerQueue, void *, void) { return calloc(1, 8); }
-K(CreateTimerQueueTimer, int, void **o, void *q, void *f, void *a, uint32_t due, uint32_t per, uint32_t fl) { tmr *t = calloc(1, sizeof *t); t->f = f; t->a = a; t->due = due; t->per = per; *o = t; return w64_thread((void *)trunq, t, 0, 0) != 0; }
-K(ChangeTimerQueueTimer, int, void *q, tmr *t, uint32_t due, uint32_t per) { t->per = per; return 1; }
-K(DeleteTimerQueueTimer, int, void *q, tmr *t, void *e) { t->dead = 1; return 1; }
+K(CreateTimerQueueTimer, int, void **o, void *q, void *f, void *a, uint32_t due, uint32_t per, uint32_t fl) { tmr *t = calloc(1, sizeof *t); t->f = f; t->a = a; t->due = due; t->per = per; t->next = tnow() + (uint64_t)due * 1000000ull; pthread_mutex_init(&t->m, 0); pthread_cond_init(&t->c, 0); *o = t; return w64_thread((void *)trunq, t, 0, 0) != 0; }
+K(ChangeTimerQueueTimer, int, void *q, tmr *t, uint32_t due, uint32_t per) {
+    if (!t) { err(87); return 0; } pthread_mutex_lock(&t->m); if (t->dead) { pthread_mutex_unlock(&t->m); err(87); return 0; }
+    t->due = due; t->per = per; t->next = tnow() + (uint64_t)due * 1000000ull; t->gen++; int again = t->ended; t->ended = 0; pthread_cond_broadcast(&t->c); pthread_mutex_unlock(&t->m);
+    if (again && !w64_thread((void *)trunq, t, 0, 0)) { err(8); return 0; } return 1; }
+K(DeleteTimerQueueTimer, int, void *q, tmr *t, void *e) {
+    if (!t) { err(87); return 0; }
+    pthread_mutex_lock(&t->m); t->dead = 1; pthread_cond_broadcast(&t->c);
+    if (e == (void *)-1 && !pthread_equal(t->th, pthread_self())) while (t->running) pthread_cond_wait(&t->c, &t->m);
+    int busy = t->running; pthread_mutex_unlock(&t->m);
+    if (busy && !e) { err(997); return 0; }   /* ERROR_IO_PENDING: the callback is still running, as Windows reports */
+    return 1; }
 K(DeleteTimerQueueEx, int, void *q, void *e) { return 1; }
 typedef struct { H void (*f)(void *, void *, void *); void *a; } tpw;
 static H uint32_t tpr(void *p) { tpw *w = p; w->f(0, w->a, w); return 0; }
@@ -113,10 +154,11 @@ K(CloseThreadpoolWork, void, tpw *w) { }
 /* ---- security, certificates: not present */
 #define ADV(n, e) FAIL(advapi32, n, e)
 ADV(AllocateLocallyUniqueId, 50) ADV(CryptCreateHash, 0x80090008) ADV(CryptHashData, 0x80090008) ADV(CryptGetHashParam, 0x80090008) ADV(CryptDestroyHash, 0x80090008) ADV(CryptDecrypt, 0x80090008) ADV(CryptDestroyKey, 0x80090008) ADV(CryptEnumProvidersW, 259) ADV(CryptExportKey, 0x80090008) ADV(CryptGetProvParam, 0x80090008) ADV(CryptGetUserKey, 0x80090008) ADV(CryptSetHashParam, 0x80090008) ADV(CryptSignHashW, 0x80090008)
-RET(advapi32, DeregisterEventSource, 1) RET(advapi32, ReportEventW, 1) RET(advapi32, InitializeSecurityDescriptor, 1) RET(advapi32, SetSecurityDescriptorDacl, 1) ADV(CreateProcessWithLogonW, 50) ADV(ImpersonateLoggedOnUser, 50) ADV(OpenThreadToken, 1008) RET(advapi32, RevertToSelf, 1) ADV(CopySid, 50) RET(advapi32, SetEntriesInAclW, 50) RET(advapi32, SetNamedSecurityInfoW, 50) ADV(GetSidSubAuthority, 50) ADV(GetSidSubAuthorityCount, 50) ADV(ConvertStringSecurityDescriptorToSecurityDescriptorW, 50)
-W64(advapi32, CheckTokenMembership, int, void *t, void *s, int *m) { *m = 0; return 1; }
+RET(advapi32, DeregisterEventSource, 1) RET(advapi32, ReportEventW, 1) RET(advapi32, InitializeSecurityDescriptor, 1) RET(advapi32, SetSecurityDescriptorDacl, 1) ADV(CreateProcessWithLogonW, 50) ADV(ImpersonateLoggedOnUser, 50) ADV(OpenThreadToken, 1008) RET(advapi32, RevertToSelf, 1) RET(advapi32, SetEntriesInAclW, 50) RET(advapi32, SetNamedSecurityInfoW, 50)  ADV(ConvertStringSecurityDescriptorToSecurityDescriptorW, 50)
+int w64_sid_member(const void *sid);   /* gap2.c: the accounts the program runs as */
+W64(advapi32, CheckTokenMembership, int, void *t, void *s, int *m) { *m = w64_sid_member(s); return 1; }
 #define CRY(n) FAIL(crypt32, n, 0x80092004)
-CRY(CertFindCertificateInStore) CRY(CertGetCertificateContextProperty) CRY(CertNameToStrW) CRY(CryptMsgClose) CRY(CryptMsgGetParam) CRY(CryptQueryObject) CRY(CertDuplicateCertificateContext) RET(crypt32, CertFreeCertificateContext, 1) CRY(CertGetEnhancedKeyUsage) CRY(CertGetIntendedKeyUsage) CRY(CertGetNameStringW) CRY(CertOpenSystemStoreA) CRY(CertAddEncodedCertificateToStore) RET(crypt32, CertFreeCertificateChain, 0) CRY(CertGetCertificateChain) CRY(CertVerifyCertificateChainPolicy)
+CRY(CertNameToStrW) CRY(CryptMsgClose) CRY(CryptMsgGetParam) CRY(CryptQueryObject) CRY(CertGetEnhancedKeyUsage) CRY(CertGetIntendedKeyUsage) CRY(CertGetNameStringW)   /* stores, chains and the chain policy: cert.c */
 RET(wintrust, WinVerifyTrust, 0x800b0100)
 /* ---- devices: none listed */
 RET(cfgmgr32, CM_Get_DevNode_PropertyW, 0x25) RET(cfgmgr32, CM_MapCrToWin32Err, 1168) RET(setupapi, CM_Get_Device_IDW, 0xd) RET(setupapi, CM_Get_Device_ID_ListW, 0xd) RET(setupapi, CM_Locate_DevNodeW, 0xd) W64(setupapi, CM_Get_Device_ID_List_SizeW, uint32_t, uint32_t *n, void *f, uint32_t fl) { *n = 1; return 0; }
@@ -130,7 +172,7 @@ RET(dwmapi, DwmEnableMMCSS, 0) RET(dwmapi, DwmFlush, 0) RET(dwmapi, DwmGetCompos
 RET(uiautomationcore, UiaClientsAreListening, 0) RET(uiautomationcore, UiaHostProviderFromHwnd, 0x80004001) RET(uiautomationcore, UiaRaiseAutomationEvent, 0) RET(uiautomationcore, UiaRaiseAutomationPropertyChangedEvent, 0) RET(uiautomationcore, UiaReturnRawElementProvider, 0)
 RET(imm32, ImmCreateContext, 0) RET(imm32, ImmDestroyContext, 1) RET(imm32, ImmGetDescriptionW, 0) RET(imm32, ImmGetIMEFileNameW, 0) RET(imm32, ImmGetConversionStatus, 0) RET(imm32, ImmEscapeW, 0) RET(imm32, ImmSetCompositionFontW, 0)
 FAIL(iphlpapi, IcmpCreateFile, 50) RET(iphlpapi, IcmpCloseHandle, 1) FAIL(iphlpapi, IcmpSendEcho, 11010)
-RET(user32, ActivateKeyboardLayout, 0x4090409) RET(user32, AllowSetForegroundWindow, 1) RET(user32, DisableProcessWindowsGhosting, 0) RET(user32, DrawStateW, 0) FAIL(user32, GetProcessWindowStation, 50) FAIL(user32, GetThreadDesktop, 50) FAIL(user32, GetUserObjectInformationW, 50) FAIL(user32, GetUserObjectInformationA, 50) FAIL(user32, LoadCursorFromFileW, 2) RET(user32, SetWindowDisplayAffinity, 1) W64(user32, GetWindowDisplayAffinity, int, void *w, uint32_t *o) { *o = 0; return 1; }
+RET(user32, ActivateKeyboardLayout, 0x4090409) RET(user32, AllowSetForegroundWindow, 1) RET(user32, DisableProcessWindowsGhosting, 0) RET(user32, DrawStateW, 0) RET(user32, GetProcessWindowStation, 0x5754) RET(user32, GetThreadDesktop, 0x4454) FAIL(user32, LoadCursorFromFileW, 2) RET(user32, SetWindowDisplayAffinity, 1) W64(user32, GetWindowDisplayAffinity, int, void *w, uint32_t *o) { *o = 0; return 1; }
 RET(user32, DisplayConfigGetDeviceInfo, 50) RET(user32, GetDisplayConfigBufferSizes, 50) RET(user32, QueryDisplayConfig, 50) W64(user32, GetRawInputDeviceInfoW, uint32_t, void *h, uint32_t c, void *o, uint32_t *n) { *n = 0; return 0; } W64(user32, GetRawInputBuffer, uint32_t, void *o, uint32_t *n, uint32_t h) { *n = 0; return 0; }
 W64(user32, GetWindowInfo, int, void *w, uint8_t *o) { H int (*f)(void *, void *) = w64_native_fn("user32.dll", "GetWindowRect"); H int64_t (*g)(void *, int) = w64_native_fn("user32.dll", "GetWindowLongPtrW"); if (!f(w, o + 4)) return 0; memcpy(o + 20, o + 4, 16); uint32_t s = (uint32_t)g(w, -16), e = (uint32_t)g(w, -20); memcpy(o + 36, &s, 4); memcpy(o + 40, &e, 4); memset(o + 44, 0, 16); return 1; }
 W64(user32, EnumDisplayDevicesA, int, const void *d, uint32_t i, uint8_t *o, uint32_t f) { if (i) return 0; memset(o + 4, 0, 420); strcpy((char *)o + 4, "\\\\.\\DISPLAY1"); strcpy((char *)o + 36, "Mac display"); uint32_t st = 5; memcpy(o + 164, &st, 4); return 1; }
@@ -139,7 +181,6 @@ W64(ole32, CoTaskMemRealloc, void *, void *p, uint64_t n) { return realloc(p, n)
 W64(ole32, PropVariantCopy, uint32_t, uint8_t *d, const uint8_t *s) { uint16_t t; memcpy(&t, s, 2); memcpy(d, s, 24); if (t == 31) { const uint16_t *p; memcpy(&p, s + 8, 8); int n = wl(p) + 1; uint16_t *q = malloc(n * 2); memcpy(q, p, n * 2); memcpy(d + 8, &q, 8); } return 0; }
 W64(ole32, IIDFromString, uint32_t, const uint16_t *s, uint8_t *o) { H uint32_t (*f)(const uint16_t *, uint8_t *) = w64_native_fn("ole32.dll", "CLSIDFromString"); if (!f) return 0x800401f3; return f(s, o); }
 W64(winmm, waveOutGetDevCapsA, uint32_t, uint32_t i, uint8_t *o, uint32_t n) { memset(o, 0, n); strcpy((char *)o + 8, "Mac speakers"); uint32_t f = 0xfff; memcpy(o + 40, &f, 4); *(uint16_t *)(o + 44) = 2; return 0; }
-W64(winmm, waveInGetDevCapsA, uint32_t, uint32_t i, uint8_t *o, uint32_t n) { return 2; }
 /* ---- console text */
 W64(msvcrt, _cputs, int, const char *s) { fputs(s, stderr); return 0; }
 W64(msvcrt, _cputws, int, const uint16_t *s) { while (*s) fputc((char)*s++, stderr); return 0; }
@@ -201,7 +242,6 @@ W64(USER32, EnumDisplaySettingsA, int, const char *d, uint32_t i, uint8_t *m) { 
 W64(USER32, GetKeyNameTextA, int, int32_t l, char *o, int n) { uint16_t w[256]; H int (*g)(int32_t, uint16_t *, int) = w64_native_fn("USER32.dll", "GetKeyNameTextW"); int k = g(l, w, 256), i = 0; for (; i < k && i + 1 < n; i++) o[i] = (char)w[i]; if (n > 0) o[i] = 0; return i; }
 W64(USER32, GetPriorityClipboardFormat, int, uint32_t *f, int n) { return 0; }   /* the clipboard holds none of them */
 W64(GDI32, ExtEscape, int, void *d, int e, int ni, const void *in, int no, void *out) { return 0; }   /* escape not implemented by this device */
-W64(ADVAPI32, RegCreateKeyExA, int32_t, void *k, const char *s, uint32_t r, char *c, uint32_t o, uint32_t sam, void *sa, void **out, uint32_t *d) { if (out) *out = 0; return 5; }
 W64(ADVAPI32, BuildExplicitAccessWithNameA, void, uint8_t *e, char *n, uint32_t p, uint32_t m, uint32_t i) { if (e) memset(e, 0, 48); }
 W64(ADVAPI32, SetEntriesInAclA, uint32_t, uint32_t c, void *l, void *o, void **n) { if (n) *n = 0; return 50; }
 W64(ole32, CoFreeUnusedLibraries, void, void) {}
@@ -345,7 +385,6 @@ W64(SHLWAPI, StrIsIntlEqualW, int, int cs, const uint16_t *a, const uint16_t *b,
 /* a definite answer, each as Windows gives it when the thing is not there */
 FAIL(advapi32, LookupAccountNameW, 1332)          /* ERROR_NONE_MAPPED: no such account (Flameshot) */
 FAIL(advapi32, OpenSCManagerW, 5)                 /* access denied: no service manager to open (OBS) */
-W64(advapi32, RegOpenCurrentUser, int, uint32_t a, uint64_t *h) { if (!h) return 87; *h = 0x80000001; return 0; }   /* HKEY_CURRENT_USER */
 K(IsValidLanguageGroup, int, uint32_t g, uint32_t f) { return g >= 1 && g <= 17; }
 W64(secur32, AcquireCredentialsHandleW, uint32_t, void *a, void *b, uint32_t c, void *d, void *e, void *f, void *g, void *h, void *i) { return 0x80090305; }   /* SEC_E_SECPKG_NOT_FOUND */
 W64(secur32, AcquireCredentialsHandleA, uint32_t, void *a, void *b, uint32_t c, void *d, void *e, void *f, void *g, void *h, void *i) { return 0x80090305; }
@@ -354,3 +393,20 @@ W64(gdi32, D3DKMTOpenAdapterFromLuid, uint32_t, void *p) { return 0xC00000BB; } 
 W64(gdi32, D3DKMTQueryAdapterInfo, uint32_t, void *p) { return 0xC00000BB; }
 W64(gdi32, D3DKMTCloseAdapter, uint32_t, void *p) { return 0; }
 W64(gdi32, D3DKMTSetProcessSchedulingPriorityClass, uint32_t, void *h, int c) { return 0; }
+
+// The one interactive window station and desktop. WinForms asks (SystemInformation.UserInteractive) before it shows a
+// dialog and refused every MessageBox when this failed. UOI_FLAGS: WSF_VISIBLE; UOI_NAME: WinSta0 / Default.
+static uint32_t uoi(void *h, int i, void *buf, uint32_t len, uint32_t *need, int wide)
+{
+    if (i == 1) { uint32_t f[3] = {0, 0, 1}; if (need) *need = 12; if (len < 12 || !buf) { err(122); return 0; } memcpy(buf, f, 12); return 1; }
+    if (i == 2 || i == 3) {
+        const char *n = i == 3 ? (h == (void *)0x5754 ? "WindowStation" : "Desktop") : (h == (void *)0x5754 ? "WinSta0" : "Default");
+        uint32_t k = (uint32_t)strlen(n) + 1, bytes = wide ? 2 * k : k;
+        if (need) *need = bytes; if (len < bytes || !buf) { err(122); return 0; }
+        for (uint32_t j = 0; j < k; j++) { if (wide) ((uint16_t *)buf)[j] = (uint8_t)n[j]; else ((char *)buf)[j] = n[j]; }
+        return 1;
+    }
+    err(87); return 0;
+}
+W64(user32, GetUserObjectInformationW, int, void *h, int i, void *buf, uint32_t len, uint32_t *need) { return uoi(h, i, buf, len, need, 1); }
+W64(user32, GetUserObjectInformationA, int, void *h, int i, void *buf, uint32_t len, uint32_t *need) { return uoi(h, i, buf, len, need, 0); }

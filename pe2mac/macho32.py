@@ -17,7 +17,7 @@ import sys
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from pe2mac.rewrite import Rewriter, JCC, LOOPS, X   # noqa: E402
+from pe2mac.rewrite import Rewriter, JCC, X   # noqa: E402
 
 S_NON_LAZY, S_LAZY, S_STUBS = 6, 7, 8
 INDIRECT_LOCAL, INDIRECT_ABS = 0x80000000, 0x40000000
@@ -84,7 +84,12 @@ class MachO:
                 for i in range(n):
                     addr, info = struct.unpack_from('<II', b, off + 8 * i)
                     if addr & 0x80000000:
-                        continue                                      # scattered: a difference of two addresses
+                        # scattered: a SECTDIFF and its PAIR are a difference of two addresses (unchanged by a move);
+                        # a VANILLA one (type 0, absolute, 4 bytes) is an address plus an offset ("movl $vtable+8"),
+                        # moved like any pointer (ADClip7's AUElement constructor stored the unmoved vtable without it)
+                        if (addr >> 24) & 0xf == 0 and not (addr >> 30) & 1 and (addr >> 28) & 3 == 2:
+                            self.relocs.add(addr & 0xffffff)
+                        continue
                     if (info >> 25) & 3 == 2 and not (info >> 24) & 1 and (info >> 28) == 0:
                         self.relocs.add(addr)
         # words that hold another image's symbol plus an addend (C++ type_info vtables, pure-virtual slots): bound by
@@ -183,6 +188,14 @@ class MachO:
         """Place an image that was built to be moved (a plug-in bundle, a library linked at address 0) 'slide' bytes
         higher: every address it records moves, and each pointer its relocations name is adjusted in the bytes
         (self.b, which the build then embeds instead of the file)."""
+        # a pointer slot for one of the image's own symbols (INDIRECT_SYMBOL_LOCAL) holds that address, and dyld slides
+        # it without a relocation entry: ADClip7's AUElement constructor loaded its vtable from one, unmoved
+        for m in self.msects:
+            if m['type'] in (S_NON_LAZY, S_LAZY):
+                for k in range(m['size'] // 4):
+                    i = m['r1'] + k
+                    if i < len(self.indirect) and self.indirect[i] & INDIRECT_LOCAL and not self.indirect[i] & INDIRECT_ABS:
+                        self.relocs.add(m['addr'] + 4 * k)
         for a in self.relocs:
             o = self.off(a)
             if o is not None:

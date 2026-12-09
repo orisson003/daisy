@@ -9,7 +9,8 @@ Three programs:
     through pointers, qsort calling back into the program), converted here
   - bench64n: bench64 without the qsort (no native -> program callbacks)
 each as: native arm64 (con32.c built for macOS), native x86-64 under Rosetta, the DAISY x86-64 path (Rosetta), the
-DAISY arm64 path, and for 64-bit also the arm64 path without precise fault state (DAISY_A64_PRECISE=0).
+DAISY arm64 path under each memory order policy (DAISY_A64_ORDER tso, nostack, none), and for 64-bit also the arm64
+path without precise fault state (DAISY_A64_PRECISE=0).
 Every variant of a program must print the same text; a run that differs or fails is reported, not timed."""
 import os
 import statistics
@@ -63,19 +64,22 @@ def main():
         v['con32'].append((f'DAISY {a}', os.path.join(work, a, 'con32_sse', 'con32_sse'), os.path.join(work, a, 'con32_sse')))
         v['con64'].append((f'DAISY {a}', os.path.join(work, f'w64_{a}', 'con64', 'bin'), os.path.join(work, f'w64_{a}', 'con64')))
     # bench32/bench64, converted here
-    for a in ('x86_64', 'arm64'):
-        o = os.path.join(out, f'b32_{a}'); g = os.path.join(out, 'g32'); os.makedirs(g, exist_ok=True)
+    # arm64 under each memory order policy (DAISY_A64_ORDER, docs/ARM64.md 2), each in a folder of its own: the
+    # 32-bit build keeps a lifted object while its sources are older, and does not know the policy it was lifted with
+    for a, order in (('x86_64', 'tso'), ('arm64', 'tso'), ('arm64', 'nostack'), ('arm64', 'none')):
+        o = os.path.join(out, f'b32_{a}_{order}'); g = os.path.join(out, 'g32'); os.makedirs(g, exist_ok=True)
         sh(['cp', os.path.join(bench, 'bench32.exe'), g])
         os.makedirs(os.path.join(o, 'data'), exist_ok=True); sh(['cp', os.path.join(bench, 'bench32.exe'), os.path.join(o, 'data')])   # it runs from data/
-        sh([py, '-I', os.path.join(HERE, 'tools', 'build.py'), g, o, 'bench32.exe', '--arch', a])
-        v['bench32'].append((f'DAISY {a}', os.path.join(o, 'bench32'), o))
+        sh([py, '-I', os.path.join(HERE, 'tools', 'build.py'), g, o, 'bench32.exe', '--arch', a], env=dict(os.environ, DAISY_A64_ORDER=order))
+        v['bench32'].append((f'DAISY {a}' + (f' (order {order})' if a == 'arm64' else ''), os.path.join(o, 'bench32'), o))
     for b in ('bench64', 'bench64n'):
-        for a, prec in (('x86_64', '1'), ('arm64', '1'), ('arm64', '0')):
-            o = os.path.join(out, f'{b}_{a}_{prec}'); g = os.path.join(out, 'g_' + b); os.makedirs(g, exist_ok=True)
+        for a, prec, order in (('x86_64', '1', 'tso'), ('arm64', '1', 'tso'), ('arm64', '1', 'nostack'), ('arm64', '1', 'none'), ('arm64', '0', 'tso')):
+            o = os.path.join(out, f'{b}_{a}_{prec}_{order}'); g = os.path.join(out, 'g_' + b); os.makedirs(g, exist_ok=True)
             sh(['cp', os.path.join(bench, b + '.exe'), g])
             sh([py, '-I', os.path.join(HERE, 'tools', 'daisy64.py'), g, b + '.exe', b, '--arch', a],
-               env=dict(env64, DAISY_OUT=o, DAISY_A64_PRECISE=prec))
-            v[b].append((f'DAISY {a}' + (' (no precise fault state)' if prec == '0' else ''), os.path.join(o, 'bin'), o))
+               env=dict(env64, DAISY_OUT=o, DAISY_A64_PRECISE=prec, DAISY_A64_ORDER=order))
+            v[b].append((f'DAISY {a}' + (f' (order {order})' if a == 'arm64' else '') + (' (no precise fault state)' if prec == '0' else ''),
+                         os.path.join(o, 'bin'), o))
     print(f'medians of {RUNS} runs, wall clock, seconds (BENCH={bn})')
     for prog in ('con32', 'con64', 'bench32', 'bench64', 'bench64n'):
         res = [(name,) + timed(path, cwd) for name, path, cwd in v[prog]]

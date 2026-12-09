@@ -20,6 +20,7 @@
 #include <mach/mach_vm.h>
 #endif
 #include <pthread.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,7 @@
 #include <sys/ucontext.h>
 #include <time.h>
 #include <unistd.h>
+#include <mach/mach_error.h>
 
 uint8_t *pe2_mem;
 uint64_t pe2_img_lo, pe2_img_hi;
@@ -128,10 +130,13 @@ int pe2_arm64_init_window(char *err, size_t errcap) {
     if (pe2_mem) return 0;
     mach_port_t task = mach_task_self();
     mach_vm_address_t base = 0;
-    /* 4 GB aligned and clear of the shared cache and the first allocations: try upward from 32 GB */
+    /* 4 GB aligned and clear of the shared cache and the first allocations: try upward from 32 GB. The WHOLE window is
+       taken at once: only its first PE2_HOSTALIAS bytes were, so a mapping already sitting in the upper part (where this
+       image is aliased) made the alias fail ("cannot alias the runtime image", a 32-bit plug-in that did not open); the
+       alias then replaces its part of the reservation (VM_FLAGS_OVERWRITE) */
     for (uint64_t b = 0x800000000ull; b < 0x400000000000ull; b += WINDOW) {
         mach_vm_address_t a = b;
-        if (mach_vm_allocate(task, &a, PE2_HOSTALIAS, VM_FLAGS_FIXED) == KERN_SUCCESS) { base = b; break; }
+        if (mach_vm_allocate(task, &a, WINDOW, VM_FLAGS_FIXED) == KERN_SUCCESS) { base = b; break; }
     }
     if (!base) { set_win_err(err, errcap, "cannot map the 4 GB guest window"); return -1; }
     pe2_mem = (uint8_t *)(uintptr_t)base;
@@ -142,17 +147,16 @@ int pe2_arm64_init_window(char *err, size_t errcap) {
         return -1;
     }
     mach_vm_address_t dst = base + PE2_HOSTALIAS; vm_prot_t cur, max;
-    if (mach_vm_remap(task, &dst, hi - lo, 0, VM_FLAGS_FIXED, task, lo, FALSE, &cur, &max, VM_INHERIT_SHARE) != KERN_SUCCESS) {
-        set_win_err(err, errcap, "cannot alias the runtime image into the guest window");
+    kern_return_t kr = mach_vm_remap(task, &dst, hi - lo, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, task, lo, FALSE, &cur, &max, VM_INHERIT_SHARE);
+    if (kr != KERN_SUCCESS) {   /* said with the kernel's answer and the range: a hole in the image is another cause than a busy window */
+        char m[200]; snprintf(m, sizeof m, "cannot alias the runtime image into the guest window (%s, %#llx bytes from %#llx)", mach_error_string(kr), (unsigned long long)(hi - lo), (unsigned long long)lo);
+        set_win_err(err, errcap, m);
         return -1;
     }
     pe2_img_lo = lo; pe2_img_hi = hi;
     /* the rest of the window stays reserved, so no other mapping ends up at a guest address */
     mach_vm_address_t rest = (dst + (hi - lo) + 0xffff) & ~0xffffull;
-    if (rest < base + WINDOW) {
-        mach_vm_address_t a = rest;
-        if (mach_vm_allocate(task, &a, base + WINDOW - rest, VM_FLAGS_FIXED) == KERN_SUCCESS) mprotect((void *)(uintptr_t)a, base + WINDOW - rest, PROT_NONE);
-    }
+    if (rest < base + WINDOW) mprotect((void *)(uintptr_t)rest, base + WINDOW - rest, PROT_NONE);   /* already ours: the whole window was taken */
     return 0;
 }
 #endif
@@ -235,6 +239,17 @@ CDECL(msvcrt, longjmp) {
     c->r[EBP] = v[0]; c->r[EBX] = v[1]; c->r[EDI] = v[2]; c->r[ESI] = v[3]; c->r[ESP] = v[4] + 4;
     t_jump = v[5]; return a[1] ? a[1] : 1;
 }
+/* n bytes (16-aligned) in the program's address space for a native to hand to the program, below its stack pointer
+   (where Windows itself puts exception records): the stack pointer is lowered so a callback the native makes runs
+   below them, and call_native sets it again from its own copy when the native returns. A thread that runs no program
+   code gets low-heap memory (a few hundred bytes, kept). */
+uint32_t a64_guest_alloca(uint32_t n) {
+    cpu_t *c = t_cpu;
+    if (!c || !c->depth) { void *lo_alloc(uint32_t, int); return A32(lo_alloc(n, 1)); }
+    uint32_t sp = ((uint32_t)c->r[ESP] - n) & ~15u;
+    c->r[ESP] = sp;
+    return sp;
+}
 /* a call to an import stub: the native runs with the arguments above the return address, then the stub's stack
    adjustment is made (stdcall pops its arguments) and the return address is the next target */
 static uint32_t call_native(cpu_t *c, uint32_t t) {
@@ -271,6 +286,8 @@ static uint32_t call_native(cpu_t *c, uint32_t t) {
 void a64_go(cpu_t *c) {
     uint32_t t = c->eip;
     for (;;) {
+        /* a safepoint: every return, indirect branch and native call passes here with the registers in cpu_t */
+        if (__builtin_expect(__atomic_load_n(c->poll, __ATOMIC_RELAXED), 0)) { c->eip = t; a64_safepoint(c); }
         blk_fn f = lookup(t);
         if (f) MUSTTAIL return f(c);
         if (t == SENTINEL) return;                        /* the end of a native -> guest call */
@@ -279,11 +296,26 @@ void a64_go(cpu_t *c) {
         fixres r = pe2_fix_target(t, 0);
         if (r.ecx >> 32) c->r[ECX] = (uint32_t)r.ecx;
         if ((uint32_t)r.target == t && !lookup(t)) {
-            fprintf(stderr, "pe2: indirect branch to %#x, which has no lifted code\n", t); fflush(stderr); _exit(73);
+            { uint8_t *M = pe2_mem; uint32_t sp = (uint32_t)c->r[ESP];   /* where it came from: the return addresses on top */
+              fprintf(stderr, "pe2: indirect branch to %#x, which has no lifted code (stack %08x %08x %08x %08x, eax %08x ecx %08x)\n", t,
+                      LD32(M, sp), LD32(M, sp + 4), LD32(M, sp + 8), LD32(M, sp + 12), (uint32_t)c->r[EAX], (uint32_t)c->r[ECX]);
+              uint32_t o = (uint32_t)c->r[EAX];   /* a virtual call through eax: its object's first words and vtable */
+              if (o >= 0x10000u && o < 0xfff00000u) { uint32_t vp = LD32(M, o);
+                  fprintf(stderr, "pe2: [eax] %08x %08x %08x %08x", vp, LD32(M, o + 4), LD32(M, o + 8), LD32(M, o + 12));
+                  if (vp >= 0x10000u && vp < 0xfff00000u) fprintf(stderr, "; its vtable %08x %08x %08x %08x", LD32(M, vp), LD32(M, vp + 4), LD32(M, vp + 8), LD32(M, vp + 12));
+                  fprintf(stderr, "\n"); } }
+            fflush(stderr); _exit(73);
         }
         t = (uint32_t)r.target;
     }
 }
+
+/* the collector's stop (runtime/tstate.h, k32_core.c) is the Windows route's: a runtime without it (the 32-bit Mac
+   route, m32/) gets these defaults, a poll word nothing ever sets. Weak, so tstate.h's own are taken where they are
+   linked; without them every m32 program failed to link (pe2_poll_word, pe2_safepoint, pe2_ts_cpu undefined). */
+__attribute__((weak)) volatile uint32_t *pe2_poll_word(void) { static volatile uint32_t never; return &never; }
+__attribute__((weak)) void pe2_ts_cpu(void *cpu) { (void)cpu; }
+__attribute__((weak)) void pe2_safepoint(void) { }
 
 /* ---------------------------------------------------------------- native -> guest */
 static __thread cpu_t *t_cpu;
@@ -292,13 +324,37 @@ static cpu_t *cpu_get(void) {
         t_cpu = calloc(1, sizeof *t_cpu);
         t_cpu->fcw = 0x37f; t_cpu->mxcsr = 0x1f80; memset(t_cpu->ftag, 1, 8);
         t_cpu->fop = FOP(F_RAW, 2);
+        t_cpu->poll = pe2_poll_word();              /* the stop a collector asks of this thread (k32_core.c) */
     }
     return t_cpu;
+}
+
+/* the program's registers of a thread the collector stopped (k32_core.c GetThreadContext): eax ecx edx ebx esp ebp
+   esi edi, then eip. Exact: a stopped thread is parked at a safepoint (a64_safepoint: lifted code stores every
+   register into cpu_t before it polls) or is inside a native (a64_go calls natives with the registers stored). */
+int pe2_guest_regs(const void *cpu, uint32_t out[9]) {
+    const cpu_t *c = cpu;
+    for (int k = 0; k < 8; k++) out[k] = (uint32_t)c->r[k];
+    out[8] = (uint32_t)c->eip;
+    return 1;
+}
+/* a safepoint: lifted code calls this at a loop back-edge when a stop is asked of the thread, after storing its
+   registers (and the dispatcher at every dispatch) */
+void a64_safepoint(cpu_t *c) { (void)c; pe2_safepoint(); }
+/* A nested call (a native the program called, calling back into it) runs on the same cpu_t: the caller's registers
+   are saved in the native frame (host stack), where a collector scanning the program's stack cannot see them, and
+   the callee starts with ebx/esi/edi/ebp zero. A pointer the caller kept in esi across the call (the callee-saved
+   registers exist for exactly that) would be missed by a collection inside the callback, and its object freed. So
+   the caller's eight registers are also written into the gap left below its esp, which the scan covers. */
+static void spill_outer(const cpu_t *saved) {
+    uint8_t *M = pe2_mem; uint32_t sp = (uint32_t)saved->r[ESP];
+    for (int k = 0; k < 8; k++) ST32(M, sp - 4 * (k + 1), (uint32_t)saved->r[k]);
 }
 
 static void run(cpu_t *c, uint32_t target, const uint32_t *args, uint32_t n, uint32_t sp, uint32_t ecx, uint64_t teb) {
     uint8_t *M = pe2_mem;
     pthread_once(&g_once, map_init);
+    pe2_ts_cpu(c);
     c->fsbase = A32((void *)(uintptr_t)teb);
     for (uint32_t i = n; i-- > 0;) { sp -= 4; ST32(M, sp, args[i]); }
     sp -= 4; ST32(M, sp, SENTINEL);
@@ -315,6 +371,7 @@ uint64_t pe2_call_game(uint64_t target, const uint32_t *args, uint32_t n, uint64
     cpu_t *c = cpu_get();
     if (!c->depth) { run(c, (uint32_t)target, args, n, (uint32_t)stacktop & ~15u, (uint32_t)ecx, teb); return (uint64_t)c->r[EDX] << 32 | c->r[EAX]; }
     cpu_t saved = *c;
+    spill_outer(&saved);
     run(c, (uint32_t)target, args, n, (saved.r[ESP] - 256) & ~15u, (uint32_t)ecx, teb);
     uint64_t r = (uint64_t)c->r[EDX] << 32 | c->r[EAX];
     uint16_t fcw = c->fcw; uint32_t mxcsr = c->mxcsr;
@@ -325,6 +382,7 @@ uint64_t pe2_call_game(uint64_t target, const uint32_t *args, uint32_t n, uint64
 long double a64_call_game_fp(uint64_t target, const uint32_t *args, uint32_t n, uint64_t stacktop, uint64_t ecx, uint64_t teb) {
     cpu_t *c = cpu_get();
     int nested = c->depth != 0; cpu_t saved = *c;
+    if (nested) spill_outer(&saved);
     run(c, (uint32_t)target, args, n, nested ? (saved.r[ESP] - 256) & ~15u : (uint32_t)stacktop & ~15u, (uint32_t)ecx, teb);
     double v = c->ftag[c->top] ? 0.0 : fpop(c);
     if (nested) { uint16_t fcw = c->fcw; uint32_t mxcsr = c->mxcsr; *c = saved; c->fcw = fcw; c->mxcsr = mxcsr; }

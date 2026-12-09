@@ -1,0 +1,30 @@
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -69,16 +69,24 @@
+ daisy_host_path (gchar *p)
+ {
+ 	const char *root = g_getenv ("W64_ROOT");
+-	gchar *r;
++	gchar *r, *w = p;
++	char cwd [PATH_MAX];
++	/* .NET's Path.GetFullPath sees "C:/daisy/x" as relative on the Mac and puts the working folder in front of it
++	   ("<cwd>/C:/daisy/x"), so a drive right after the working folder is a Windows path too */
++	if (p && p [0] == '/' && getcwd (cwd, sizeof (cwd))) {
++		size_t n = strlen (cwd);
++		if (n > 1 && !strncmp (p, cwd, n) && p [n] == '/' && g_ascii_isalpha (p [n + 1]) && p [n + 2] == ':')
++			p = p + n + 1;
++	}
+ 	if (!p || !root || !g_ascii_isalpha (p [0]) || p [1] != ':' || (p [2] && p [2] != '\\' && p [2] != '/'))
+-		return p;
++		return w;
+ 	if (!p [2])
+ 		r = g_strdup ("/");
+ 	else if (!g_ascii_strncasecmp (p + 3, "daisy", 5) && (!p [8] || p [8] == '\\' || p [8] == '/'))
+ 		r = g_strconcat (root, p + 8, (const char *)NULL);
+ 	else
+ 		r = g_strconcat ("/", p + 3, (const char *)NULL);
+-	g_free (p);
++	g_free (w);
+ 	for (gchar *q = r; *q; q++)
+ 		if (*q == '\\')
+ 			*q = '/';

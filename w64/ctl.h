@@ -46,16 +46,17 @@ CTL(p_static) { int ty = w->style & 31; switch (m) { case 0x81: if (0) w->clear 
     case 0xf: { uint8_t ps[72]; gdc *d = cbegin(w, ps); int32_t r[4]; crect(w, r); if (ty == 13) { drawitem(w, d, 5, 0, 1, 0, r, 0); w_user32_EndPaint(w, ps); return 0; } gobj *br = colorbr(w, d, 0x138); if (ty >= 4 && ty <= 6) { fillc(d, 0, 0, r[2], r[3], ty == 4 ? 0 : ty == 5 ? 0x808080 : 0xffffff); } else if (ty >= 16 && ty <= 18) { fillc(d, 0, 0, r[2], ty == 17 ? 0 : 1, 0xa0a0a0); fillc(d, 0, 0, ty == 16 ? 0 : 1, r[3], 0xa0a0a0); if (ty == 18) { fillc(d, 0, r[3] - 1, r[2], 1, 0xa0a0a0); fillc(d, r[2] - 1, 0, 1, r[3], 0xa0a0a0); } } else { w64_rop_fill(d, 0, 0, r[2], r[3], br, 0xf00021); d->bkmode = 1; gobj *g = w->ctl; if ((ty == 3 || ty == 14) && (uint64_t)g > 0x10000) { int iw = g->w, ih = abs(g->h); if (g->kind == 8) w64_argb(d, 0, 0, ty == 3 && r[2] > 0 ? r[2] : iw, ty == 3 && r[3] > 0 ? r[3] : ih, g->px, iw, ih, 0); else if (g->kind == 1) { for (int i = 0; i < iw * ih; i++) fillc(d, i % iw, i / iw, 1, 1, (w64_pixel(g, i % iw, i / iw) & 255) << 16 | (w64_pixel(g, i % iw, i / iw) & 0xff00) | (w64_pixel(g, i % iw, i / iw) >> 16 & 255)); } }
         else { uint16_t *t = wdup(w->t16); if (!strcasecmp(w->cls, "SysLink")) { int k = 0, in = 0; for (int i = 0; t[i]; i++) { if (t[i] == '<') in = 1; else if (t[i] == '>') in = 0; else if (!in) t[k++] = t[i]; } t[k] = 0; d->text = 0xcc6600; } lbl(d, t, 0, 0, r[2], r[3], (ty == 1 ? 1 : ty == 2 ? 2 : 0) | (w->style & 0x200 ? 4 | 0x20 : 0) | (w->style & 0x80 ? 0x800 : 0) | (ty <= 2 ? 0x50 : ty == 12 || ty == 11 ? 0x20 : 0x50) | (w->style & 0xc000 ? 0x8000 | 0x20 : 0), usable(w) ? d->text : 0x909090); free(t); } } w_user32_EndPaint(w, ps); return 0; } } return defp(w, m, wp, lp); }
 /* ---- EDIT */
-typedef struct { uint16_t *t, *u; int n, cap, a, b, topl, sx, mod, lim, ml, mr, un, ua, pwc, drag; uint32_t bk; } edt;
+typedef struct { uint16_t *t, *u; int n, cap, a, b, topl, sx, mod, lim, ml, mr, un, ua, pwc, drag; uint32_t bk; void *rich; } edt;   /* rich: a RichEdit's formatted text (rtx) */
+static int rich_caret(w64win *w, edt *e); static int rich_hit(w64win *w, edt *e, int x, int y); static int rich_lines(w64win *w, edt *e);
 static void eput(edt *e, int a, int b, const uint16_t *s, int k, int undo) { if (undo) { free(e->u); e->u = malloc(2 * (b - a) + 2); memcpy(e->u, e->t + a, 2 * (b - a)); e->un = b - a; e->ua = a; e->drag &= 1; e->pwc = e->pwc; } if (e->n - (b - a) + k + 2 > e->cap) { e->cap = (e->n + k) * 2 + 64; e->t = realloc(e->t, 2 * e->cap); } memmove(e->t + a + k, e->t + b, 2 * (e->n - b)); memcpy(e->t + a, s, 2 * k); e->n += k - (b - a); e->t[e->n] = 0; e->a = e->b = a + k; e->mod = 1; }
 static int eline(edt *e, int l) { int i = 0; while (l > 0 && i < e->n) if (e->t[i++] == 10) l--; return l > 0 ? -1 : i; }
 static int elen(edt *e, int i) { int k = i; while (k < e->n && e->t[k] != 13 && e->t[k] != 10) k++; return k - i; }
 static int eln(edt *e, int p) { int l = 0; for (int i = 0; i < p && i < e->n; i++) if (e->t[i] == 10) l++; return l; }
 static int ecount(edt *e) { return eln(e, e->n) + 1; }
 static int epx(w64win *w, edt *e, int i, int k) { if (w->style & 0x20) { static const uint16_t dot = 0x2022; return k * tw(w, &dot, 1, 0); } return tw(w, e->t + i, k, 0); }
-static int ehit(w64win *w, edt *e, int x, int y) { int lh = lineh(w), l = w->style & 4 ? imin(ecount(e) - 1, imax(0, y / lh + e->topl)) : 0, i = eline(e, l); if (i < 0) i = 0; int k = elen(e, i); x += e->sx - e->ml; for (int j = 0; j < k; j++) if (epx(w, e, i, j) + (epx(w, e, i, j + 1) - epx(w, e, i, j)) / 2 > x) return i + j; return i + k; }
-static void esb(w64win *w, edt *e) { if (!(w->style & 4)) return; int32_t r[4]; crect(w, r); int lh = lineh(w); int32_t si[7] = {28, 7, 0, ecount(e) - 1, r[3] / lh, e->topl}; if (w->style & 0x200000) setsi(w, 1, si, 1); }
-static void ecaret(w64win *w, edt *e) { int32_t r[4]; crect(w, r); int lh = lineh(w), l = eln(e, e->b), i = eline(e, l); int x = epx(w, e, i, e->b - i); int vis = imax(1, r[3] / lh); if (w->style & 4) { if (l < e->topl) e->topl = l; if (l >= e->topl + vis) e->topl = l - vis + 1; } int W_ = r[2] - e->ml - e->mr; if (x - e->sx > W_ - 2) e->sx = x - W_ + 2; if (x < e->sx) e->sx = x; esb(w, e); if (g_focus == w) { g_car.x = e->ml + x - e->sx; g_car.y = (w->style & 4 ? (l - e->topl) * lh : 0) + (w->style & 4 ? 0 : 1); blink(1); } inval(w, 0, 0, 0); }
+static int ehit(w64win *w, edt *e, int x, int y) { if (e->rich) return rich_hit(w, e, x, y); int lh = lineh(w), l = w->style & 4 ? imin(ecount(e) - 1, imax(0, y / lh + e->topl)) : 0, i = eline(e, l); if (i < 0) i = 0; int k = elen(e, i); x += e->sx - e->ml; for (int j = 0; j < k; j++) if (epx(w, e, i, j) + (epx(w, e, i, j + 1) - epx(w, e, i, j)) / 2 > x) return i + j; return i + k; }
+static void esb(w64win *w, edt *e) { if (!(w->style & 4)) return; int32_t r[4]; crect(w, r); int lh = lineh(w); int32_t si[7] = {28, 7, 0, (e->rich ? rich_lines(w, e) : ecount(e)) - 1, r[3] / lh, e->topl}; if (w->style & 0x200000) setsi(w, 1, si, 1); }
+static void ecaret(w64win *w, edt *e) { if (e->rich && rich_caret(w, e)) return; int32_t r[4]; crect(w, r); int lh = lineh(w), l = eln(e, e->b), i = eline(e, l); int x = epx(w, e, i, e->b - i); int vis = imax(1, r[3] / lh); if (w->style & 4) { if (l < e->topl) e->topl = l; if (l >= e->topl + vis) e->topl = l - vis + 1; } int W_ = r[2] - e->ml - e->mr; if (x - e->sx > W_ - 2) e->sx = x - W_ + 2; if (x < e->sx) e->sx = x; esb(w, e); if (g_focus == w) { g_car.x = e->ml + x - e->sx; g_car.y = (w->style & 4 ? (l - e->topl) * lh : 0) + (w->style & 4 ? 0 : 1); blink(1); } inval(w, 0, 0, 0); }
 static void etext(w64win *w, const uint16_t *s, int k) { edt *e = w->ctl; int a = imin(e->a, e->b), b = imax(e->a, e->b); if (e->lim > 0 && e->n - (b - a) + k > e->lim) k = imax(0, e->lim - e->n + (b - a)); eput(e, a, b, s, k, 1); ecaret(w, e); cmdn(w, 0x400); cmdn(w, 0x300); }
 #if TARGET_OS_IOS
 static void clipput(const uint16_t *s, int n) { NSString *q = [NSString stringWithCharacters:s length:n]; q = [q stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]; on_main(^{ [UIPasteboard generalPasteboard].string = q; }); }
@@ -184,6 +185,41 @@ static void imdraw(iml *l, int i, gdc *d, int x, int y, int w, int h, int grey) 
 IL(Draw, int, iml *l, int i, gdc *d, int x, int y, uint32_t f) { imdraw(l, i, d, x, y, 0, 0, 0); return 1; } IL(DrawEx, int, iml *l, int i, gdc *d, int x, int y, int w, int h, uint32_t b, uint32_t c, uint32_t f) { imdraw(l, i, d, x, y, w, h, 0); return 1; }
 IL(DrawIndirect, int, uint8_t *p) { imdraw(P64(p, 8), I32(p, 16), P64(p, 24), I32(p, 32), I32(p, 36), I32(p, 40), I32(p, 44), 0); return 1; }
 IL(BeginDrag, int, iml *l, int i, int x, int y) { return 1; } IL(EndDrag, void, void) {} IL(DragEnter, int, void *w, int x, int y) { return 1; } IL(DragLeave, int, void *w) { return 1; } IL(DragMove, int, int x, int y) { return 1; } IL(DragShowNolock, int, int f) { return 1; } IL(SetOverlayImage, int, iml *l, int i, int o) { return 1; } IL(Duplicate, void *, iml *l) { return l; }
+/* ImageList_Read: an ImageListStreamer (a .NET Framework program's resources keep every designer ImageList this way).
+   The stream holds ILHEAD, then the images as one bitmap file laid out 4 per row, then the mask bitmap if ILC_MASK.
+   Each image becomes a 32-bit image of its own: its alpha from a 32-bit source, otherwise from the mask (bit set =
+   transparent). The stream is the caller's IStream: Read is slot 3 of its table. */
+typedef int (*stm_read)(void *, void *, uint32_t, uint32_t *);
+static int stm_get(void *s, void *b, uint32_t n) { uint32_t got = 0; return s && ((stm_read)(*(void ***)s)[3])(s, b, n, &got) == 0 && got == n; }
+static uint8_t *stm_bmp(void *s, int32_t *w, int32_t *h, int *bpp, uint32_t **pal, int *stride) {
+    uint8_t fh[14]; if (!stm_get(s, fh, 14) || fh[0] != 'B' || fh[1] != 'M') return 0;
+    uint32_t sz, off; memcpy(&sz, fh + 2, 4); memcpy(&off, fh + 10, 4); if (sz < 54 || sz > (64u << 20) || off < 54 || off > sz) return 0;
+    uint8_t *d = malloc(sz); if (!d) return 0; memcpy(d, fh, 14); if (!stm_get(s, d + 14, sz - 14)) { free(d); return 0; }
+    uint32_t hs; memcpy(&hs, d + 14, 4); memcpy(w, d + 18, 4); memcpy(h, d + 22, 4); uint16_t b; memcpy(&b, d + 28, 2); *bpp = b;
+    *pal = (uint32_t *)(d + 14 + hs); *stride = ((*w * b + 31) / 32) * 4; memmove(d, d + off, sz - off); return d; }
+static uint32_t bmp_px(const uint8_t *d, int bpp, const uint32_t *pal, int stride, int h, int x, int y) {
+    const uint8_t *r = d + (size_t)(h > 0 ? h - 1 - y : y) * stride;   /* bottom-up unless the height is negative */
+    switch (bpp) { case 1: return pal[r[x >> 3] >> (7 - (x & 7)) & 1]; case 4: return pal[r[x >> 1] >> (x & 1 ? 0 : 4) & 15]; case 8: return pal[r[x]];
+                   case 24: return r[3 * x] | r[3 * x + 1] << 8 | r[3 * x + 2] << 16 | 0xff000000u; case 32: { uint32_t v; memcpy(&v, r + 4 * x, 4); return v; } }
+    return 0; }
+IL(Read, void *, void *s) {
+    uint8_t hd[28]; if (!stm_get(s, hd, 28) || hd[0] != 'I' || hd[1] != 'L') return 0;
+    int n = hd[4] | hd[5] << 8, cx = hd[10] | hd[11] << 8, cy = hd[12] | hd[13] << 8, fl = hd[18] | hd[19] << 8;
+    int32_t w, h, mw = 0, mh = 0; int bpp, mbpp = 0, st, mst = 0; uint32_t *pal, *mpal = 0; uint8_t *img = stm_bmp(s, &w, &h, &bpp, &pal, &st), *msk = 0;
+    if (!img) return 0; if (fl & 1) msk = stm_bmp(s, &mw, &mh, &mbpp, &mpal, &mst);
+    iml *l = w_comctl32_ImageList_Create(cx, cy, 0x20 | (fl & 1), n, 4); int ah = h < 0 ? -h : h, amh = mh < 0 ? -mh : mh;
+    for (int i = 0; i < n; i++) {
+        gobj *o = imnew(cx, cy); uint32_t *px = o->px;
+        int ox = (i % 4) * cx, oy = (i / 4) * cy;
+        for (int y = 0; y < cy; y++) for (int x = 0; x < cx; x++) {
+            uint32_t c = ox + x < w && oy + y < ah ? bmp_px(img, bpp, pal, st, h, ox + x, oy + y) : 0;
+            if (bpp != 32) c = (c & 0xffffff) | (msk && ox + x < mw && oy + y < amh && (bmp_px(msk, mbpp, mpal, mst, mh, ox + x, oy + y) & 0xffffff) ? 0 : 0xff000000u);
+            px[y * cx + x] = c; }
+        imadd(l, o); }
+    free(img); free(msk); return l; }
+IL(Write, int, iml *l, void *s) { (void)l; (void)s; return 0; }   /* writing an ImageListStreamer back out: not built yet */
+IL(WriteEx, uint32_t, iml *l, uint32_t f, void *s) { (void)l; (void)f; (void)s; return 0x80004001; }
+
 /* ---- toolbar */
 static gobj *rbitmap(void *m, const uint16_t *id); static gobj *tb_rbitmap(void *m, const uint16_t *id) { return rbitmap(m, id); }
 typedef struct { int img, cmd; uint8_t st, sty; int64_t data; uint16_t *s; int w; } tbb;
@@ -251,7 +287,7 @@ static int tvrows(tree *t) { int k = 0; for (tvi *i = t->root.kid; i; i = tvnext
 static int tvdep(tvi *i) { int d = 0; while (i->par && i->par->par) { i = i->par; d++; } return d; }
 static void tvsb(w64win *w, tree *t) { int32_t r[4]; crect(w, r); int vis = imax(1, r[3] / t->ih), n = tvrows(t); t->top = imax(0, imin(t->top, n - vis)); int32_t si[7] = {28, 7, 0, imax(0, n - 1), vis, t->top}; w->style |= 0x200000; setsi(w, 1, si, 1); inval(w, 0, 1, 0); }
 static void tvout(tvi *i, uint8_t *p, int wide) { int mk = I32(p, 0); P64(p, 8) = i; if (mk & 8) { I32(p, 16) = i->st; } if (mk & 1 && P64(p, 24) && !i->cb) { int n = I32(p, 32); if (wide) { uint16_t *o = P64(p, 24); int k = imin(wl(i->s), n - 1); if (k >= 0) { memcpy(o, i->s, 2 * k); o[k] = 0; } } else nrw(i->s, P64(p, 24), n); } if (mk & 2) I32(p, 36) = i->img; if (mk & 0x20) I32(p, 40) = i->simg; if (mk & 0x40) I32(p, 44) = i->kids >= 0 ? (i->kids || i->kid ? 1 : 0) : i->kids; if (mk & 4) memcpy(p + 48, &i->lp, 8); }
-static void tvin(tvi *i, const uint8_t *p, int wide) { int mk = I32(p, 0); if (mk & 8) i->st = (i->st & ~I32(p, 20)) | (I32(p, 16) & I32(p, 20)); if (mk & 1) { void *s = P64(p, 24); if ((int64_t)s == -1) i->cb = 1; else { free(i->s); i->s = wide ? wdup(s) : w16(s); i->cb = 0; } } if (mk & 2) i->img = I32(p, 36); if (mk & 0x20) i->simg = I32(p, 40); if (mk & 0x40) i->kids = I32(p, 44); if (mk & 4) memcpy(&i->lp, p + 48, 8); }
+static void tvin(tvi *i, const uint8_t *p, int wide) { int mk = I32(p, 0); if (mk & 8) i->st = (i->st & ~I32(p, 20)) | (I32(p, 16) & I32(p, 20)); if (mk & 1) { void *s = P64(p, 24); if ((int64_t)s == -1) i->cb = 1; else { free(i->s); i->s = wide ? wdup(s) : w16(s); i->cb = 0; if (getenv("W64_TRACE_TV")) { const uint8_t *b = s; fprintf(stderr, "w64: tvin wide %d bytes %02x %02x %02x %02x %02x %02x\n", wide, b[0], b[1], b[2], b[3], b[4], b[5]); } } } if (mk & 2) i->img = I32(p, 36); if (mk & 0x20) i->simg = I32(p, 40); if (mk & 0x40) i->kids = I32(p, 44); if (mk & 4) memcpy(&i->lp, p + 48, 8); }
 static int64_t tvntf(w64win *w, int code, int act, tvi *o, tvi *n) { uint8_t b[160] = {0}; I32(b, 24) = act; if (o) { P64(b, 40) = o; I32(b, 48) = o->st; memcpy(b + 80, &o->lp, 8); } if (n) { I32(b, 88) = 0x1c; P64(b, 96) = n; I32(b, 104) = n->st; memcpy(b + 136, &n->lp, 8); } memmove(b + 32, b + 32, 0); return ntf(w, code, b); }
 static void tvsel(w64win *w, tree *t, tvi *n, int act) { if (t->sel == n) return; tvi *o = t->sel; if (tvntf(w, -450, act, o, n)) return; if (o) o->st &= ~2; t->sel = n; if (n) { n->st |= 2; for (tvi *p = n->par; p && p->par; p = p->par) p->st |= 0x20; int32_t r[4]; crect(w, r); int vis = imax(1, r[3] / t->ih), k = tvrow(t, n); if (k < t->top) t->top = k; if (k >= t->top + vis) t->top = k - vis + 1; } tvsb(w, t); tvntf(w, -451, act, o, n); }
 static void tvexp(w64win *w, tree *t, tvi *i, int c, int tell) { int on = c == 3 ? !(i->st & 0x20) : c == 2; if (on == !!(i->st & 0x20) && c != 3) return; if (tell && tvntf(w, -454, on ? 2 : 1, 0, i)) return; if (on) { if (i->kid) i->st |= 0x60; } else { i->st &= ~0x20; for (tvi *s = t->sel; s; s = s->par) if (s->par == i) { tvsel(w, t, i, 0); break; } } if (tell) tvntf(w, -455, on ? 2 : 1, 0, i); tvsb(w, t); }
@@ -275,18 +311,19 @@ static void lvsb(w64win *w, lview *t) { int vis = lvvis(w, t); t->top = imax(0, 
 static void lvtext(w64win *w, lview *t, int i, int sub, uint16_t *o, int n, int *img) { o[0] = 0; int cb = 0, vd = w->style & 0x1000; lvi *x = vd ? 0 : &t->i[i]; if (!vd && x->s && sub < 64 && x->s[sub]) { int k = imin(wl(x->s[sub]), n - 1); memcpy(o, x->s[sub], 2 * k); o[k] = 0; } if (!vd && x->cb && sub < 64) cb = x->cb[sub]; int wi = img && sub == 0 && (vd || x->img == -1); if (img) *img = vd ? -1 : sub ? -1 : x->img; if (vd || cb || wi) { uint8_t b[128] = {0}; I32(b, 24) = (vd || cb ? 1 : 0) | (wi ? 2 : 0); I32(b, 28) = i; I32(b, 32) = sub; P64(b, 48) = o; I32(b, 56) = n; if (x) memcpy(b + 64, &x->lp, 8); ntf(w, -177, b); if ((vd || cb) && P64(b, 48) != o && P64(b, 48)) { uint16_t *s = P64(b, 48); int k = imin(wl(s), n - 1); memmove(o, s, 2 * k); o[k] = 0; } if (wi) *img = I32(b, 60); } }
 static int *g_vst; /* states of a list whose items the program keeps */
 static int lvst(w64win *w, lview *t, int i) { if (w->style & 0x1000) return t->i && i < t->cap ? t->i[i].st : 0; return t->i[i].st; }
-static void lvchg(w64win *w, lview *t, int i, int st, int mask) { if (i < 0 || i >= t->n) return; int o = t->i[i].st, n = (o & ~mask) | (st & mask); if (o == n) return; uint8_t b[72] = {0}; I32(b, 24) = i; I32(b, 32) = n; I32(b, 36) = o; I32(b, 40) = 8; memcpy(b + 56, &t->i[i].lp, 8); if (ntf(w, -100, b)) return; t->i[i].st = n; if (n & 1) t->focus = i; ntf(w, -101, b); inval(w, 0, 0, 0); }
+static void lvchg(w64win *w, lview *t, int i, int st, int mask) { if (i < 0 || i >= t->n) return; int o = t->i[i].st, n = (o & ~mask) | (st & mask); if (o == n) return; uint8_t b[72] = {0}; I32(b, 24) = i; I32(b, 32) = n; I32(b, 36) = o; I32(b, 40) = 8; memcpy(b + 56, &t->i[i].lp, 8); { int64_t v = ntf(w, -100, b); if (getenv("W64_TRACE_TEST")) fprintf(stderr, "w64: lvchg %d st %x->%x changing answered %lld\n", i, o, n, (long long)v); if (v) return; } t->i[i].st = n; if (n & 1) t->focus = i; ntf(w, -101, b); inval(w, 0, 0, 0); }
 static void lvone(w64win *w, lview *t, int i) { for (int k = 0; k < t->n; k++) if (k != i && t->i[k].st & 3) lvchg(w, t, k, 0, 3); lvchg(w, t, i, 3, 3); t->mark = i; }
 static void lvsee(w64win *w, lview *t, int i) { int vis = lvvis(w, t); if (i < t->top) t->top = i; if (i >= t->top + vis) t->top = i - vis + 1; lvsb(w, t); }
 static void lvneed(lview *t, int n) { if (n > t->cap) { int o = t->cap; t->cap = n * 2 + 16; t->i = realloc(t->i, sizeof(lvi) * t->cap); memset(t->i + o, 0, sizeof(lvi) * (t->cap - o)); } }
 static void lvset(lvi *x, const uint8_t *p, int wide) { int mk = I32(p, 0), sub = I32(p, 8); if (mk & 1 && sub >= 0 && sub < 64) { if (!x->s) { x->s = calloc(64, 8); x->cb = calloc(64, 4); } void *s = P64(p, 24); free(x->s[sub]); x->s[sub] = 0; x->cb[sub] = 0; if ((int64_t)s == -1) x->cb[sub] = 1; else if (s) x->s[sub] = wide ? wdup(s) : w16(s); } if (!sub) { if (mk & 2) x->img = I32(p, 36); if (mk & 4) memcpy(&x->lp, p + 40, 8); } }
 static int lvhit(w64win *w, lview *t, int x, int y, int *sub, int *fl) { int h = lvhead(w, t); if (fl) *fl = 1; if (sub) *sub = 0; if (y < h) return -1; int i = t->top + (y - h) / t->ih; if (i >= t->n) return -1; int X = -t->sx; if (lvrep(w)) { int k = 0; for (; k < t->nc; k++) { if (x < X + t->c[k].w) break; X += t->c[k].w; } if (k == t->nc) { if (!(t->exs & 0x20)) return -1; k = t->nc - 1; } if (sub) *sub = k; if (fl) *fl = k ? 4 : t->exs & 4 && x < 18 - t->sx ? 8 : 4; } else if (fl) *fl = 4; return i; }
-CTL(p_lview) { lview *t = w->ctl; int i; int32_t r[4]; if (!t) { if (m == 0x81) { t = w->ctl = calloc(1, sizeof *t); t->ih = lineh(w) + 5; t->focus = t->mark = -1; t->bk = 0xffffff; t->drag = -1; } return defp(w, m, wp, lp); } int hd = lvhead(w, t); switch (m) {
+extern w64win *w64_test_list;   /* the last list that painted items (user32.m test hook, W64_TEST_KEYS) */
+CTL(p_lview) { lview *t = w->ctl; int i; int32_t r[4]; if (m == 0xf && t && t->n > 0) w64_test_list = w; if (!t) { if (m == 0x81) { t = w->ctl = calloc(1, sizeof *t); t->ih = lineh(w) + 5; t->focus = t->mark = -1; t->bk = 0xffffff; t->drag = -1; } return defp(w, m, wp, lp); } int hd = lvhead(w, t); switch (m) {
     case 0x1000: return t->bk; case 0x1001: t->bk = (uint32_t)lp; inval(w, 0, 1, 0); return 1; case 0x1024: t->fg = (uint32_t)lp; inval(w, 0, 1, 0); return 1; case 0x1023: return t->fg; case 0x1025: case 0x1026: return 1; case 0x1002: return (int64_t)(wp == 1 ? t->il : t->lil); case 0x1003: { iml **q = wp == 1 ? &t->il : &t->lil, *o = *q; *q = (iml *)lp; if (wp == 1 && t->il) t->ih = imax(t->ih, t->il->cy + 2); inval(w, 0, 1, 0); return (int64_t)o; } case 0x1004: return t->n;
     case 0x1007: case 0x104d: { uint8_t *p = (uint8_t *)lp; int at = imax(0, imin(I32(p, 4), t->n)); if ((w->style & 0x30) && I32(p, 0) & 1 && P64(p, 24) && (int64_t)P64(p, 24) != -1 && m == 0x104d) { int sg = w->style & 0x10 ? 1 : -1; for (at = 0; at < t->n; at++) if (t->i[at].s && t->i[at].s[0] && sg * wcmp(t->i[at].s[0], P64(p, 24)) > 0) break; } lvneed(t, t->n + 1); memmove(t->i + at + 1, t->i + at, sizeof(lvi) * (t->n - at)); memset(&t->i[at], 0, sizeof(lvi)); t->n++; if (t->focus >= at) t->focus++; lvset(&t->i[at], p, m == 0x104d); if (I32(p, 0) & 8) lvchg(w, t, at, I32(p, 12), I32(p, 16)); lvsb(w, t); return at; }
     case 0x1006: case 0x104c: i = I32(lp, 4); if (i < 0 || i >= t->n) return 0; lvset(&t->i[i], (uint8_t *)lp, m == 0x104c); if (I32(lp, 0) & 8) lvchg(w, t, i, I32(lp, 12), I32(lp, 16)); inval(w, 0, 0, 0); return 1; case 0x102e: case 0x1074: if (wp < (uint64_t)t->n) { uint8_t q[72]; memcpy(q, (void *)lp, 48); I32(q, 0) = 1; lvset(&t->i[wp], q, m == 0x1074); inval(w, 0, 0, 0); } return 1;
     case 0x1005: case 0x104b: { uint8_t *p = (uint8_t *)lp; i = I32(p, 4); if (i < 0 || i >= t->n) return 0; int mk = I32(p, 0); if (mk & 1 && P64(p, 24)) { uint16_t b[2048]; lvtext(w, t, i, I32(p, 8), b, 2048, 0); int n = I32(p, 32); if (m == 0x104b) { int k = imin(wl(b), n - 1); if (k >= 0) { memcpy(P64(p, 24), b, 2 * k); ((uint16_t *)P64(p, 24))[k] = 0; } } else nrw(b, P64(p, 24), n); } if (mk & 2) I32(p, 36) = t->i[i].img; if (mk & 4) memcpy(p + 40, &t->i[i].lp, 8); if (mk & 8) I32(p, 12) = t->i[i].st & I32(p, 16); return 1; } case 0x102d: case 0x1073: if (wp < (uint64_t)t->n) { uint8_t *p = (uint8_t *)lp; uint16_t b[2048]; lvtext(w, t, (int)wp, I32(p, 8), b, 2048, 0); int n = I32(p, 32), k = imin(wl(b), n - 1); if (k < 0) return 0; if (m == 0x1073) { memcpy(P64(p, 24), b, 2 * k); ((uint16_t *)P64(p, 24))[k] = 0; } else nrw(b, P64(p, 24), n); return k; } return 0;
-    case 0x1008: i = (int)wp; if (i < 0 || i >= t->n) return 0; { uint8_t b[72] = {0}; I32(b, 24) = i; memcpy(b + 56, &t->i[i].lp, 8); ntf(w, -103, b); } if (t->i[i].s) { for (int k = 0; k < 64; k++) free(t->i[i].s[k]); free(t->i[i].s); free(t->i[i].cb); } memmove(t->i + i, t->i + i + 1, sizeof(lvi) * (t->n - i - 1)); t->n--; memset(&t->i[t->n], 0, sizeof(lvi)); if (t->focus == i) t->focus = -1; else if (t->focus > i) t->focus--; lvsb(w, t); return 1; case 0x1009: { uint8_t b[72] = {0}; I32(b, 24) = -1; ntf(w, -104, b); } for (i = 0; i < t->n; i++) if (t->i[i].s) { for (int k = 0; k < 64; k++) free(t->i[i].s[k]); free(t->i[i].s); free(t->i[i].cb); } memset(t->i, 0, sizeof(lvi) * t->cap); t->n = t->top = 0; t->focus = -1; lvsb(w, t); return 1; case 0x102f: lvneed(t, (int)wp); t->n = (int)wp; if (t->focus >= t->n) t->focus = -1; for (i = t->n; i < t->cap; i++) t->i[i].st = 0; lvsb(w, t); return 1;
+    case 0x1008: i = (int)wp; if (i < 0 || i >= t->n) return 0; { uint8_t b[72] = {0}; I32(b, 24) = i; memcpy(b + 56, &t->i[i].lp, 8); ntf(w, -103, b); } if (t->i[i].s) { for (int k = 0; k < 64; k++) free(t->i[i].s[k]); free(t->i[i].s); free(t->i[i].cb); } memmove(t->i + i, t->i + i + 1, sizeof(lvi) * (t->n - i - 1)); t->n--; memset(&t->i[t->n], 0, sizeof(lvi)); if (t->focus == i) t->focus = -1; else if (t->focus > i) t->focus--; lvsb(w, t); return 1; case 0x1009: { uint8_t b[72] = {0}; I32(b, 24) = -1; ntf(w, -104, b); } for (i = 0; i < t->n; i++) if (t->i[i].s) { for (int k = 0; k < 64; k++) free(t->i[i].s[k]); free(t->i[i].s); free(t->i[i].cb); } memset(t->i, 0, sizeof(lvi) * t->cap); t->n = t->top = 0; t->focus = -1; lvsb(w, t); return 1; case 0x102f: lvneed(t, (int)wp); if (!(w->style & 0x1000)) return 1; /* only a virtual list (LVS_OWNERDATA) takes the count; any other list just makes room, and WinForms sends it before adding items */ t->n = (int)wp; if (t->focus >= t->n) t->focus = -1; for (i = t->n; i < t->cap; i++) t->i[i].st = 0; lvsb(w, t); return 1;
     case 0x100c: for (i = (int)wp + 1; i < t->n; i++) { if (lp & 2 && !(t->i[i].st & 2)) continue; if (lp & 1 && !(t->i[i].st & 1)) continue; return i; } return -1; case 0x1032: { int k = 0; for (i = 0; i < t->n; i++) k += (t->i[i].st & 2) != 0; return k; } case 0x1042: return t->mark; case 0x1043: { int o = t->mark; t->mark = (int)lp; return o; } case 0x100d: case 0x1053: { int32_t *q = (int32_t *)lp; for (i = (int)wp + 1; i < t->n; i++) { if (q[0] & 1) { if (t->i[i].lp == *(int64_t *)(q + 4)) return i; } else if (q[0] & 10 && m == 0x1053) { uint16_t b[512]; lvtext(w, t, i, 0, b, 512, 0); const uint16_t *s = P64(q, 8); int k = wl(s); if (q[0] & 8 && wl(b) > k) b[k] = 0; if (!wcmp(b, s)) return i; } } return -1; }
     case 0x100e: case 0x1038: { int32_t *q = (int32_t *)lp; int sub = m == 0x1038 ? q[1] : 0, code = q[0]; int X = -t->sx; if (m == 0x1038) for (int k = 0; k < sub && k < t->nc; k++) X += t->c[k].w; int tot = 0; for (int k = 0; k < t->nc; k++) tot += t->c[k].w; crect(w, r); int y = hd + ((int)wp - t->top) * t->ih; q[0] = X + (m == 0x100e && code == 2 ? 4 + (t->il ? t->il->cx + 2 : 0) : 0); q[1] = y; q[2] = lvrep(w) ? (m == 0x1038 && (sub || code == 2) ? X + t->c[sub].w : m == 0x100e && code == 2 ? X + t->c[0].w : -t->sx + tot) : r[2]; q[3] = y + t->ih; return wp < (uint64_t)t->n; } case 0x1012: case 0x1039: { int32_t *q = (int32_t *)lp; int sub, fl; i = lvhit(w, t, q[0], q[1], &sub, &fl); q[2] = fl; q[3] = i; if (m == 0x1039) q[4] = sub; return i; } case 0x1013: lvsee(w, t, (int)wp); return 1; case 0x1014: t->top += (int)lp / t->ih; t->sx += (int)wp; lvsb(w, t); return 1; case 0x1015: inval(w, 0, 0, 0); return 1; case 0x102a: inval(w, 0, 0, 0); return 1; case 0x1027: return t->top; case 0x1028: return lvvis(w, t);
     case 0x102b: if ((int)wp == -1) for (i = 0; i < t->n; i++) lvchg(w, t, i, I32(lp, 12), I32(lp, 16)); else lvchg(w, t, (int)wp, I32(lp, 12), I32(lp, 16)); return 1; case 0x102c: return wp < (uint64_t)t->n ? t->i[wp].st & lp : 0; case 0x1036: { uint32_t o = t->exs; t->exs = wp ? (o & ~wp) | (lp & wp) : (uint32_t)lp; inval(w, 0, 1, 0); return o; } case 0x1037: return t->exs; case 0x1018: return 0; case 0x101f: return (int64_t)t->hdr; case 0x1011: case 0x1057: { static const uint16_t z; if (m == 0x1011) { uint16_t *s = w16((char *)lp); int k = tw(w, s, -1, 0); free(s); return k; } return tw(w, (uint16_t *)lp, -1, 0); } case 0x1035: case 0x104e: case 0x108e: case 0x108f: return 0;
@@ -301,4 +338,204 @@ CTL(p_none) { if (m == 0xf) { uint8_t ps[72]; pbegin(w, ps); w_user32_EndPaint(w
 static WINAPI64 int64_t p_dialog(w64win *w, uint32_t m, uint64_t wp, int64_t lp);
 static WINAPI64 int64_t p_mdiclient(w64win *w, uint32_t m, uint64_t wp, int64_t lp);   /* w64/mdi.h, for 32-bit programs too */
 #define P_MDICLIENT p_mdiclient
-static void ctl_init(void) { static int once; if (once) return; once = 1; static const struct { const char *n; wndproc p; uint32_t st; } c[] = {{"BUTTON", (wndproc)p_button, 0}, {"STATIC", (wndproc)p_static, 8}, {"EDIT", (wndproc)p_edit, 8}, {"LISTBOX", (wndproc)p_list, 8}, {"COMBOBOX", (wndproc)p_combo, 0}, {"COMBOBOXEX32", (wndproc)p_combo, 0}, {"SCROLLBAR", (wndproc)p_sbar, 0}, {"msctls_progress32", (wndproc)p_prog, 0}, {"msctls_trackbar32", (wndproc)p_track, 0}, {"msctls_updown32", (wndproc)p_updn, 0}, {"ToolbarWindow32", (wndproc)p_tbar, 8}, {"ReBarWindow32", (wndproc)p_rebar, 0}, {"SysTabControl32", (wndproc)p_tab, 8}, {"msctls_statusbar32", (wndproc)p_status, 8}, {"SysTreeView32", (wndproc)p_tree, 8}, {"SysListView32", (wndproc)p_lview, 8}, {"SysLink", (wndproc)p_static, 0}, {"RichEdit20W", (wndproc)p_edit, 8}, {"RICHEDIT50W", (wndproc)p_edit, 8}, {"SysHeader32", (wndproc)p_none, 0}, {"tooltips_class32", (wndproc)p_none, 0}, {"SysPager", (wndproc)p_none, 0}, {"SysAnimate32", (wndproc)p_none, 0}, {"msctls_hotkey32", (wndproc)p_edit, 0}, {"SysDateTimePick32", (wndproc)p_edit, 0}, {"#32770", (wndproc)p_dialog, 8}, {"MDIClient", (wndproc)P_MDICLIENT, 0}}; for (int i = 0; i < (int)(sizeof c / sizeof *c); i++) regc(c[i].n, (wndproc)W32_PROC(c[i].p), c[i].st, 0, i == 25 ? 30 : 8, 0, 0, (void *)32512, strcmp(c[i].n, "#32770") ? 0 : (gobj *)16, 0, 0, 1); }
+#if TARGET_OS_IOS
+/* RichEdit on iOS/iPadOS: a plain edit control. The formatted text (RTF, fonts, colours) of upstream's version is built
+   on AppKit's TextKit (NSFontManager, NSTextStorage with NSFont/NSColor attributes, NSGraphicsContext); it stays macOS only. */
+static int rich_caret(w64win *w, edt *e) { (void)w; (void)e; return 0; }
+static int rich_hit(w64win *w, edt *e, int x, int y) { (void)w; (void)e; (void)x; (void)y; return 0; }
+static int rich_lines(w64win *w, edt *e) { (void)w; (void)e; return 1; }
+CTL(p_rich) { return p_edit(w, m, wp, lp); }
+#else
+/* RichEdit (RichEdit20W, RICHEDIT50W): the edit control plus RichEdit's own messages. Text moves in and out through
+   EDITSTREAM callbacks (.NET's RichTextBox sets and reads Text and Rtf that way); RTF is read and written with the
+   Mac's own RTF reader and writer (NSAttributedString). Formatting is accepted and reported as the default. */
+typedef WINAPI64 uint32_t (*es_cb)(uint64_t, uint8_t *, int32_t, int32_t *);
+/* A RichEdit's formatted text lives in a TextKit store that follows the edit buffer (the text the program reads and
+   writes stays the edit control's): fonts, bold, italic, underline, strike-out, colours; laid out and drawn by the
+   Mac's text system with word wrap, and the caret and clicks follow the laid-out lines. Sizes are pixels, as GDI's. */
+typedef struct { w64win *w; NSTextStorage *s; NSLayoutManager *lm; NSTextContainer *tc; NSDictionary *ins; int hasbk; uint32_t bk; } rtx;
+static rtx g_rtx[64];
+NSString *w64_face(NSString *f);   /* font.m */
+static NSString *const RFace = @"w64face";   /* the Windows face name the program chose, reported back as it was given */
+static rtx *rich_x(w64win *w, int make) { rtx *fr = 0; for (int i = 0; i < 64; i++) { if (g_rtx[i].w == w && W(w)) return &g_rtx[i]; if (!fr && (!g_rtx[i].w || !W(g_rtx[i].w))) fr = &g_rtx[i]; }
+    if (!make || !fr) return 0; [fr->s release]; [fr->lm release]; [fr->tc release]; [fr->ins release]; memset(fr, 0, sizeof *fr); fr->w = w;
+    fr->s = [NSTextStorage new]; fr->lm = [NSLayoutManager new]; fr->tc = [[NSTextContainer alloc] initWithSize:NSMakeSize(1e7, 1e7)];
+    fr->tc.lineFragmentPadding = 0; [fr->lm addTextContainer:fr->tc]; [fr->s addLayoutManager:fr->lm]; return fr; }
+static NSFont *rich_deffont(w64win *w) { gobj *f = cfont(w); return f && f->ct ? (NSFont *)f->ct : [NSFont systemFontOfSize:12]; }
+static NSDictionary *rich_def(w64win *w) { gobj *f = cfont(w); NSString *face = f && f->face[0] ? [NSString stringWithCharacters:f->face length:wl(f->face)] : @"Segoe UI";
+    return @{NSFontAttributeName: rich_deffont(w), NSForegroundColorAttributeName: NSColor.blackColor, RFace: face}; }
+static NSColor *rgbcol(uint32_t c) { return [NSColor colorWithSRGBRed:(c & 255) / 255.0 green:(c >> 8 & 255) / 255.0 blue:(c >> 16 & 255) / 255.0 alpha:1]; }
+static uint32_t colref(NSColor *n) { NSColor *c = [n colorUsingColorSpace:NSColorSpace.sRGBColorSpace]; if (!c) return 0; return (uint32_t)lround(c.redComponent * 255) | (uint32_t)lround(c.greenComponent * 255) << 8 | (uint32_t)lround(c.blueComponent * 255) << 16; }
+/* the store follows the edit buffer: the changed middle is replaced, carrying the format of the text before it (or the
+   format the program set for the insertion point) */
+static void rich_sync(w64win *w, rtx *x) { edt *e = w->ctl; if (!e || !x) return; @autoreleasepool {
+    NSString *nw = [NSString stringWithCharacters:e->t length:e->n], *od = x->s.string; if ([od isEqualToString:nw]) return;
+    NSUInteger n = od.length, m = nw.length, p = 0, q = 0; while (p < n && p < m && [od characterAtIndex:p] == [nw characterAtIndex:p]) p++;
+    while (q < n - p && q < m - p && [od characterAtIndex:n - 1 - q] == [nw characterAtIndex:m - 1 - q]) q++;
+    NSDictionary *at = x->ins ?: n ? [x->s attributesAtIndex:p ? p - 1 : 0 effectiveRange:NULL] : rich_def(w);
+    NSAttributedString *ins = [[[NSAttributedString alloc] initWithString:[nw substringWithRange:NSMakeRange(p, m - p - q)] attributes:at] autorelease];
+    [x->s replaceCharactersInRange:NSMakeRange(p, n - p - q) withAttributedString:ins]; if (m - p - q) { [x->ins release]; x->ins = nil; } } }
+/* CHARFORMAT2W: cbSize 0, dwMask 4, dwEffects 8, yHeight 12 (twips), crTextColor 20, szFaceName 26, wWeight 90, crBackColor 96 */
+static NSDictionary *cf_apply(w64win *w, NSDictionary *a, const uint8_t *cf) { uint32_t sz = I32(cf, 0), msk = I32(cf, 4), ef = I32(cf, 8);
+    NSMutableDictionary *d = [[a mutableCopy] autorelease]; NSFont *f = d[NSFontAttributeName] ?: rich_deffont(w); NSFontManager *fm = NSFontManager.sharedFontManager;
+    if (msk & 0x20000000) { int k = 0; while (k < 32 && ((uint16_t *)(cf + 26))[k]) k++; NSString *face = [NSString stringWithCharacters:(uint16_t *)(cf + 26) length:k];
+        if (k) { d[RFace] = face; NSFont *g = [fm convertFont:f toFamily:w64_face(face) ?: face]; if (g) f = g; } }
+    if (msk & 0x80000000 && I32(cf, 12) > 0) f = [fm convertFont:f toSize:I32(cf, 12) / 15.0];
+    int bold = -1; if (msk & 1) bold = ef & 1; if (sz >= 92 && msk & 0x400000) bold = *(uint16_t *)(cf + 90) >= 600;
+    if (bold >= 0) f = bold ? [fm convertFont:f toHaveTrait:NSBoldFontMask] : [fm convertFont:f toNotHaveTrait:NSBoldFontMask];
+    if (msk & 2) f = ef & 2 ? [fm convertFont:f toHaveTrait:NSItalicFontMask] : [fm convertFont:f toNotHaveTrait:NSItalicFontMask];
+    d[NSFontAttributeName] = f;
+    if (msk & 4) d[NSUnderlineStyleAttributeName] = @(ef & 4 ? NSUnderlineStyleSingle : 0);
+    if (msk & 8) d[NSStrikethroughStyleAttributeName] = @(ef & 8 ? NSUnderlineStyleSingle : 0);
+    if (msk & 0x40000000) d[NSForegroundColorAttributeName] = ef & 0x40000000 ? NSColor.blackColor : rgbcol(I32(cf, 20));
+    if (sz >= 100 && msk & 0x04000000) { if (ef & 0x04000000) [d removeObjectForKey:NSBackgroundColorAttributeName]; else d[NSBackgroundColorAttributeName] = rgbcol(I32(cf, 96)); }
+    return d; }
+static void cf_fill(NSDictionary *a, uint8_t *cf) { uint32_t sz = I32(cf, 0); NSFont *f = a[NSFontAttributeName]; NSFontTraitMask t = f ? [NSFontManager.sharedFontManager traitsOfFont:f] : 0;
+    memset(cf + 4, 0, sz - 4); I32(cf, 4) = 0xec00000f | (sz >= 92 ? 0x400000 : 0); I32(cf, 8) = (t & NSBoldFontMask ? 1 : 0) | (t & NSItalicFontMask ? 2 : 0) | ([a[NSUnderlineStyleAttributeName] intValue] ? 4 : 0) | ([a[NSStrikethroughStyleAttributeName] intValue] ? 8 : 0);
+    NSColor *fg = a[NSForegroundColorAttributeName]; if (!fg) I32(cf, 8) |= 0x40000000; else I32(cf, 20) = colref(fg);
+    I32(cf, 12) = (int32_t)lround((f ? f.pointSize : 13) * 15); cf[24] = 1;
+    NSString *face = a[RFace] ?: f.familyName ?: @"Segoe UI"; NSUInteger k = MIN(face.length, 31); [face getCharacters:(uint16_t *)(cf + 26) range:NSMakeRange(0, k)];
+    if (sz >= 92) *(uint16_t *)(cf + 90) = t & NSBoldFontMask ? 700 : 400;
+    if (sz >= 100) { NSColor *bg = a[NSBackgroundColorAttributeName]; if (bg) I32(cf, 96) = colref(bg); else I32(cf, 8) |= 0x04000000; } }
+/* RTF sizes are points; the store holds pixels (96 per inch) */
+static NSAttributedString *rich_scaled(NSAttributedString *a, double k) { NSMutableAttributedString *m = [[a mutableCopy] autorelease];
+    [a enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, a.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) { if (v) [m addAttribute:NSFontAttributeName value:[NSFontManager.sharedFontManager convertFont:v toSize:((NSFont *)v).pointSize * k] range:r]; }];
+    return m; }
+static void rich_wrap(w64win *w, rtx *x) { edt *e = w->ctl; int32_t r[4]; crect(w, r); int wrap = !(w->style & 0x80) && !(w->style & 0x100000);
+    CGFloat cw = wrap ? MAX(8, r[2] - e->ml - e->mr) : 1e7; if (x->tc.size.width != cw) x->tc.size = NSMakeSize(cw, 1e7); [x->lm ensureLayoutForTextContainer:x->tc]; }
+/* the laid-out lines' tops; the last is the empty line after a final line break */
+static int rich_tops(rtx *x, CGFloat *ys, CGFloat *hs, int max) { __block int k = 0;
+    [x->lm enumerateLineFragmentsForGlyphRange:NSMakeRange(0, x->lm.numberOfGlyphs) usingBlock:^(NSRect rc, NSRect used, NSTextContainer *tc, NSRange gr, BOOL *stop) { if (k < max) { ys[k] = rc.origin.y; hs[k] = rc.size.height; } k++; }];
+    NSRect ex = x->lm.extraLineFragmentRect; if (ex.size.height > 0) { if (k < max) { ys[k] = ex.origin.y; hs[k] = ex.size.height; } k++; } return k; }
+static int rich_lines(w64win *w, edt *e) { rtx *x = e->rich; rich_sync(w, x); rich_wrap(w, x); CGFloat y[1], h[1]; return MAX(1, rich_tops(x, y, h, 0)); }
+static CGFloat rich_top(rtx *x, int l) { if (l <= 0) return 0; CGFloat *ys = malloc(sizeof(CGFloat) * (l + 1) * 2); int n = rich_tops(x, ys, ys + l + 1, l + 1); CGFloat y = n > l ? ys[l] : n ? ys[n - 1] : 0; free(ys); return y; }
+static int rich_hit(w64win *w, edt *e, int px, int py) { rtx *x = e->rich; rich_sync(w, x); rich_wrap(w, x); if (!x->s.length) return 0;
+    NSPoint pt = NSMakePoint(px - e->ml + e->sx, py + rich_top(x, e->topl)); CGFloat fr = 0;
+    NSUInteger g = [x->lm glyphIndexForPoint:pt inTextContainer:x->tc fractionOfDistanceThroughGlyph:&fr]; NSUInteger c = [x->lm characterIndexForGlyphAtIndex:g];
+    if (fr > 0.5 && c < x->s.length) { unichar u = [x->s.string characterAtIndex:c]; if (u != 13 && u != 10) c++; }
+    NSRect ex = x->lm.extraLineFragmentRect; if (ex.size.height > 0 && pt.y >= ex.origin.y) c = x->s.length;
+    if (c > 0 && c < x->s.length && [x->s.string characterAtIndex:c] == 10 && [x->s.string characterAtIndex:c - 1] == 13) c--;
+    return (int)MIN(c, (NSUInteger)e->n); }
+static int rich_caret(w64win *w, edt *e) { rtx *x = e->rich; if (!x) return 0; rich_sync(w, x); rich_wrap(w, x); int32_t r[4]; crect(w, r);
+    NSUInteger n = x->s.length, c = MIN((NSUInteger)e->b, n); NSRect lr; CGFloat cx;
+    if (!n || (c == n && x->lm.extraLineFragmentRect.size.height > 0)) { lr = x->lm.extraLineFragmentRect; if (!n || lr.size.height <= 0) lr = NSMakeRect(0, 0, 1, lineh(w)); cx = 0; }
+    else { int end = c == n; NSUInteger g = [x->lm glyphIndexForCharacterAtIndex:end ? n - 1 : c]; lr = [x->lm lineFragmentRectForGlyphAtIndex:g effectiveRange:NULL];
+        NSRect b = [x->lm boundingRectForGlyphRange:NSMakeRange(g, 1) inTextContainer:x->tc]; cx = end ? NSMaxX(b) : b.origin.x; }
+    int k = 0, tot = 0; { CGFloat ys[4096], hs[4096]; tot = rich_tops(x, ys, hs, 4096); for (int i = 0; i < tot && i < 4096; i++) if (ys[i] <= lr.origin.y + 0.5) k = i;
+        if (w->style & 4) { if (k < e->topl) e->topl = k; while (e->topl < k && lr.origin.y + lr.size.height - ys[e->topl < 4096 ? e->topl : 0] > r[3]) e->topl++; } }
+    int W_ = r[2] - e->ml - e->mr; if (cx - e->sx > W_ - 2) e->sx = (int)cx - W_ + 2; if (cx < e->sx) e->sx = (int)cx;
+    esb(w, e); if (g_focus == w) { g_car.x = e->ml + (int)cx - e->sx; g_car.y = (int)(lr.origin.y - rich_top(x, e->topl)); g_car.ch = (int)lr.size.height; blink(1); } inval(w, 0, 0, 0); return 1; }
+static void rich_paint(w64win *w, rtx *x) { edt *e = w->ctl; uint8_t ps[72]; gdc *d = cbegin(w, ps); int32_t r[4]; crect(w, r); int W_ = r[2], H_ = r[3];
+    if (W_ > 0 && H_ > 0) @autoreleasepool { rich_sync(w, x); rich_wrap(w, x);
+        uint32_t bg = x->hasbk ? x->bk : ({ gobj *br = colorbr(w, d, w->style & 0x800 || !usable(w) ? 0x138 : 0x133); br->color; });
+        uint32_t *px = calloc((size_t)W_ * H_, 4); CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); CGContextRef c = CGBitmapContextCreate(px, W_, H_, 8, W_ * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little); CGColorSpaceRelease(cs);
+        CGContextSetRGBFillColor(c, (bg & 255) / 255.0, (bg >> 8 & 255) / 255.0, (bg >> 16 & 255) / 255.0, 1); CGContextFillRect(c, CGRectMake(0, 0, W_, H_));
+        CGContextTranslateCTM(c, 0, H_); CGContextScaleCTM(c, 1, -1);
+        NSGraphicsContext *g = [NSGraphicsContext graphicsContextWithCGContext:c flipped:YES]; [NSGraphicsContext saveGraphicsState]; NSGraphicsContext.currentContext = g;
+        CGFloat y0 = rich_top(x, e->topl); NSPoint org = NSMakePoint(e->ml - e->sx, -y0 + (w->style & 4 ? 0 : 1));
+        NSRange gr = [x->lm glyphRangeForBoundingRect:NSMakeRect(e->sx, y0, W_, H_) inTextContainer:x->tc];
+        int a = imin(e->a, e->b), b = imax(e->a, e->b); NSRange sel = NSMakeRange(a, b - a); int shown = a < b && b <= (int)x->s.length && (g_focus == w || w->style & 0x100);
+        if (shown) { NSRange sg = [x->lm glyphRangeForCharacterRange:sel actualCharacterRange:NULL]; [[NSColor colorWithSRGBRed:0 green:120 / 255.0 blue:215 / 255.0 alpha:1] setFill];
+            [x->lm enumerateEnclosingRectsForGlyphRange:sg withinSelectedGlyphRange:sg inTextContainer:x->tc usingBlock:^(NSRect rc, BOOL *stop) { NSRectFill(NSOffsetRect(rc, org.x, org.y)); }];
+            [x->lm addTemporaryAttribute:NSForegroundColorAttributeName value:NSColor.whiteColor forCharacterRange:sel]; }
+        [x->lm drawBackgroundForGlyphRange:gr atPoint:org]; [x->lm drawGlyphsForGlyphRange:gr atPoint:org];
+        if (shown) [x->lm removeTemporaryAttribute:NSForegroundColorAttributeName forCharacterRange:sel];
+        [NSGraphicsContext restoreGraphicsState]; CGContextRelease(c);
+        for (size_t i = 0; i < (size_t)W_ * H_; i++) px[i] |= 0xff000000u; w64_argb(d, 0, 0, W_, H_, px, W_, H_, 0); free(px); }
+    w_user32_EndPaint(w, ps); }
+#pragma pack(push, 4)   /* richedit.h packs its structures to 4 on 64-bit Windows too: the callback sits at offset 12 */
+typedef struct { uint64_t cookie; uint32_t err; void *cb; } es_t;
+#pragma pack(pop)
+static uint32_t g_remask;
+static NSString *rtf_text(NSData *d) { if (d.length >= 5 && !memcmp(d.bytes, "{\\rtf", 5)) { NSAttributedString *a = [[NSAttributedString alloc] initWithData:d options:@{NSDocumentTypeDocumentAttribute: NSRTFTextDocumentType} documentAttributes:nil error:nil]; if (a) return a.string; } return nil; }
+static void rich_set(w64win *w, NSString *q, int sel) { NSUInteger n = q.length; uint16_t *u = malloc(2 * n + 2); [q getCharacters:u range:NSMakeRange(0, n)]; u[n] = 0; for (NSUInteger i = 0; i < n; i++) if (u[i] == '\n' && (i == 0 || u[i - 1] != '\r')) {} p_edit(w, sel ? 0xc2 : 0xc, sel ? 1 : 0, (int64_t)u); free(u); }
+static NSString *rich_get(w64win *w) { edt *e = w->ctl; return e ? [NSString stringWithCharacters:e->t length:e->n] : @""; }
+CTL(p_rich) {
+    if (getenv("W64_TRACE_RICH") && ((m >= 0x400 && m < 0x500) || m == 0xc || m == 0xd || m == 0xe)) fprintf(stderr, "w64: rich %p msg 0x%x wp %llx\n", (void *)w, m, (unsigned long long)wp);
+    if (m == 0x81) { int64_t r = p_edit(w, m, wp, lp); edt *e = w->ctl; if (e) e->rich = rich_x(w, 1); return r; }
+    switch (m) {
+    case 0x449: {   /* EM_STREAMIN: SF_TEXT 1, SF_RTF 2, SF_UNICODE 0x10, SFF_SELECTION 0x8000 */
+        es_t *es = (es_t *)lp; if (!es || !es->cb) return 0; NSMutableData *d = [NSMutableData data]; uint8_t b[4096];
+        for (;;) { int32_t got = 0; uint32_t r = GCALL(uint32_t, (es_cb)es->cb, 4, es->cookie, b, (int32_t)sizeof b, &got); if (r) { es->err = r; break; } if (got <= 0) break; [d appendBytes:b length:got]; }
+        NSAttributedString *ra = nil; if ((wp & 2) && d.length >= 5 && !memcmp(d.bytes, "{\\rtf", 5)) ra = [[[NSAttributedString alloc] initWithData:d options:@{NSDocumentTypeDocumentAttribute: NSRTFTextDocumentType} documentAttributes:nil error:nil] autorelease];
+        NSString *q = ra ? ra.string : nil;
+        if (!q) q = (wp & 0x10) ? [[NSString alloc] initWithData:d encoding:NSUTF16LittleEndianStringEncoding] : ([[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithData:d encoding:NSWindowsCP1252StringEncoding]);
+        q = [q stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]; q = [q stringByReplacingOccurrencesOfString:@"\n" withString:@"\r\n"];
+        if (getenv("W64_TRACE_RICH")) fprintf(stderr, "w64: streamin flags %llx bytes %lu text %lu \"%.80s\"\n", (unsigned long long)wp, (unsigned long)d.length, (unsigned long)q.length, q.UTF8String);
+        rtx *x = rich_x(w, 1); edt *e0 = w->ctl; int sa = e0 ? imin(e0->a, e0->b) : 0, sb = e0 ? imax(e0->a, e0->b) : 0; rich_sync(w, x);
+        rich_set(w, q ?: @"", (wp & 0x8000) != 0);
+        if (x && ra) { NSMutableAttributedString *m = [[rich_scaled(ra, 4.0 / 3) mutableCopy] autorelease]; NSRange f; while ((f = [m.string rangeOfString:@"\n"]).location != NSNotFound && !(f.location && [m.string characterAtIndex:f.location - 1] == 13)) [m replaceCharactersInRange:f withString:@"\r\n"];
+            if (wp & 0x8000) [x->s replaceCharactersInRange:NSMakeRange(sa, MIN((NSUInteger)sb, x->s.length) - MIN((NSUInteger)sa, x->s.length)) withAttributedString:m]; else [x->s setAttributedString:m]; }
+        rich_sync(w, x); inval(w, 0, 1, 0); return q.length; }
+    case 0x44a: {   /* EM_STREAMOUT */
+        es_t *es = (es_t *)lp; if (!es || !es->cb) return 0; NSString *q = rich_get(w); NSData *d;
+        if (wp & 2) { rtx *x = rich_x(w, 1); rich_sync(w, x); edt *e0 = w->ctl; NSMutableAttributedString *a = [[rich_scaled(x->s, 3.0 / 4) mutableCopy] autorelease];
+            if (wp & 0x8000 && e0) { NSUInteger sa = MIN((NSUInteger)imin(e0->a, e0->b), a.length), sb = MIN((NSUInteger)imax(e0->a, e0->b), a.length); a = [[[a attributedSubstringFromRange:NSMakeRange(sa, sb - sa)] mutableCopy] autorelease]; }
+            [a.mutableString replaceOccurrencesOfString:@"\r\n" withString:@"\n" options:0 range:NSMakeRange(0, a.length)]; d = [a RTFFromRange:NSMakeRange(0, a.length) documentAttributes:@{}]; }
+        else d = [q dataUsingEncoding:(wp & 0x10) ? NSUTF16LittleEndianStringEncoding : NSUTF8StringEncoding allowLossyConversion:YES];
+        const uint8_t *p = d.bytes; int32_t left = (int32_t)d.length, k = 0;
+        while (left > 0) { int32_t n = left > 4096 ? 4096 : left, done = 0; uint32_t r = GCALL(uint32_t, (es_cb)es->cb, 4, es->cookie, (uint8_t *)p + k, n, &done); if (r) { es->err = r; break; } if (done <= 0) break; k += done; left -= done; }
+        return k; }
+    case 0x461: {   /* EM_SETTEXTEX: SETTEXTEX {flags (ST_SELECTION 2), codepage (1200 = UTF-16)} */
+        uint32_t *st = (uint32_t *)wp; if (!lp) { rich_set(w, @"", st && (st[0] & 2)); return 1; }
+        NSString *q; NSData *raw = (!st || st[1] == 1200) ? nil : [NSData dataWithBytes:(void *)lp length:strlen((char *)lp)];
+        q = raw ? (rtf_text(raw) ?: [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding]) : [NSString stringWithCharacters:(uint16_t *)lp length:wl((uint16_t *)lp)];
+        if (!raw) { NSData *r8 = [q dataUsingEncoding:NSUTF8StringEncoding]; NSString *t = rtf_text(r8); if (t) q = t; }
+        rich_set(w, q ?: @"", st && (st[0] & 2)); return 1; }
+    case 0x45e: {   /* EM_GETTEXTEX: GETTEXTEX {cb, flags, codepage, ...} */
+        uint32_t *g = (uint32_t *)wp; if (!g || !lp) return 0; NSString *q = rich_get(w);
+        if (g[2] == 1200) { uint32_t n = g[0] / 2; if (!n) return 0; NSUInteger k = MIN(q.length, n - 1); [q getCharacters:(uint16_t *)lp range:NSMakeRange(0, k)]; ((uint16_t *)lp)[k] = 0; return k; }
+        const char *u = q.UTF8String; size_t k = strlen(u); if (!g[0]) return 0; if (k >= g[0]) k = g[0] - 1; memcpy((char *)lp, u, k); ((char *)lp)[k] = 0; return k; }
+    case 0x45f: { uint32_t *g = (uint32_t *)wp; NSString *q = rich_get(w); return g && g[1] != 1200 && g[1] ? (int64_t)strlen(q.UTF8String) : (int64_t)q.length; }   /* EM_GETTEXTLENGTHEX */
+    case 0x434: { int32_t *cr = (int32_t *)lp; uint32_t a = 0, b = 0; p_edit(w, 0xb0, (uint64_t)&a, (int64_t)&b); if (cr) { cr[0] = a; cr[1] = b; } return b - a; }   /* EM_EXGETSEL */
+    case 0x437: { int32_t *cr = (int32_t *)lp; if (cr) p_edit(w, 0xb1, cr[0], cr[1]); return cr ? cr[1] : 0; }   /* EM_EXSETSEL */
+    case 0x435: return p_edit(w, 0xc5, lp, 0);   /* EM_EXLIMITTEXT */
+    case 0x436: return p_edit(w, 0xc9, lp, 0);   /* EM_EXLINEFROMCHAR */
+    case 0x44b: {   /* EM_GETTEXTRANGE: TEXTRANGE {CHARRANGE, LPWSTR} */
+        int32_t *tr = (int32_t *)lp; if (!tr) return 0; uint16_t *o = *(uint16_t **)(tr + 2); NSString *q = rich_get(w); int32_t a = MAX(0, tr[0]), b = tr[1] < 0 ? (int32_t)q.length : MIN(tr[1], (int32_t)q.length); if (!o || b < a) return 0;
+        [q getCharacters:o range:NSMakeRange(a, b - a)]; o[b - a] = 0; return b - a; }
+    case 0x445: { uint32_t o = g_remask; g_remask = (uint32_t)lp; return o; }   /* EM_SETEVENTMASK */
+    case 0x43b: return g_remask;   /* EM_GETEVENTMASK */
+    case 0x443: { rtx *x = rich_x(w, 1); uint32_t o = x && x->hasbk ? x->bk : 0xffffff; if (x) { x->hasbk = !wp; x->bk = (uint32_t)lp; } inval(w, 0, 1, 0); return o; }   /* EM_SETBKGNDCOLOR: wp 1 = the system colour */
+    case 0x43a: {   /* EM_GETCHARFORMAT: SCF_SELECTION 1 = the format at the selection's start, else the default; .NET's SelectionFont is null without a face */
+        uint8_t *cf = (uint8_t *)lp; if (!cf) return 0; uint32_t sz = I32(cf, 0); if (sz < 60) return 0; rtx *x = rich_x(w, 1); if (!x) return 0; rich_sync(w, x); edt *e0 = w->ctl;
+        NSUInteger at = e0 ? (NSUInteger)imin(e0->a, e0->b) : 0; NSDictionary *a = (wp & 1) && x->ins ? x->ins : (wp & 1) && x->s.length ? [x->s attributesAtIndex:MIN(at, x->s.length - 1) effectiveRange:NULL] : rich_def(w);
+        cf_fill(a, cf); return I32(cf, 4); }
+    case 0x444: {   /* EM_SETCHARFORMAT: SCF_SELECTION 1, SCF_WORD 2, SCF_ALL 4; SCF_DEFAULT 0 sets the format new text takes */
+        uint8_t *cf = (uint8_t *)lp; rtx *x = rich_x(w, 1); edt *e0 = w->ctl; if (!cf || !x || !e0) return 0; rich_sync(w, x); NSUInteger n = x->s.length;
+        NSRange r0 = wp & 4 ? NSMakeRange(0, n) : wp & 1 ? NSMakeRange(MIN((NSUInteger)imin(e0->a, e0->b), n), MIN((NSUInteger)imax(e0->a, e0->b), n) - MIN((NSUInteger)imin(e0->a, e0->b), n)) : NSMakeRange(0, wp ? 0 : n);
+        if (wp & 2 && !r0.length) { NSString *t = x->s.string; NSUInteger a = r0.location, b = a; while (a > 0 && !iswspace([t characterAtIndex:a - 1])) a--; while (b < n && !iswspace([t characterAtIndex:b])) b++; r0 = NSMakeRange(a, b - a); }
+        if (!r0.length) { NSDictionary *base = x->ins ?: n ? [x->s attributesAtIndex:r0.location ? r0.location - 1 : 0 effectiveRange:NULL] : rich_def(w); NSDictionary *nd = cf_apply(w, base, cf); [x->ins release]; x->ins = [nd retain]; return 1; }
+        [x->s beginEditing]; [x->s enumerateAttributesInRange:r0 options:0 usingBlock:^(NSDictionary *a, NSRange r, BOOL *stop) { [x->s setAttributes:cf_apply(w, a, cf) range:r]; }]; [x->s endEditing];
+        if (wp & 4 || !wp) { [x->ins release]; x->ins = nil; } inval(w, 0, 1, 0); return 1; }
+    case 0xf: { rtx *x = rich_x(w, 1); if (!x) break; rich_paint(w, x); return 0; }
+    case 0x30: { int64_t r = p_edit(w, m, wp, lp); rtx *x = rich_x(w, 1); if (x) { rich_sync(w, x); NSFont *nf = rich_deffont(w); NSFontManager *fm = NSFontManager.sharedFontManager; NSDictionary *df = rich_def(w);
+            [x->s enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, x->s.length) options:0 usingBlock:^(id v, NSRange rr, BOOL *stop) { NSFontTraitMask t = v ? [fm traitsOfFont:v] & (NSBoldFontMask | NSItalicFontMask) : 0; NSFont *f = nf; if (t & NSBoldFontMask) f = [fm convertFont:f toHaveTrait:NSBoldFontMask]; if (t & NSItalicFontMask) f = [fm convertFont:f toHaveTrait:NSItalicFontMask]; [x->s addAttribute:NSFontAttributeName value:f range:rr]; [x->s addAttribute:RFace value:df[RFace] range:rr]; }];
+            [x->ins release]; x->ins = nil; } return r; }
+    case 0x43d: {   /* EM_GETPARAFORMAT: PARAFORMAT2, left aligned */
+        uint8_t *pf = (uint8_t *)lp; if (!pf) return 0; uint32_t sz = I32(pf, 0); if (sz < 32) return 0; memset(pf + 4, 0, sz - 4); I32(pf, 4) = 0x8; *(uint16_t *)(pf + 24) = 1; return 0x8; }
+    case 0x43c: return 0;   /* EM_GETOLEINTERFACE: no OLE */
+    case 0x447: case 0x448: case 0x44d: case 0x45b: case 0x478: case 0x4ca: case 0x4cc: case 0x4e1: case 0x43f: return 1;   /* formats, options, zoom, URL detection: accepted */
+    case 0x4e0: return 0;
+    }
+    return p_edit(w, m, wp, lp);
+}
+#endif
+/* Tooltips (tooltips_class32): tools are kept and every message answers as comctl32's does, so a program's ToolTip.SetToolTip
+   succeeds (WinForms throws when TTM_ADDTOOL fails). The tip is not drawn yet. */
+typedef struct { int n, maxw, act; uint32_t delay[4]; } tipc;
+CTL(p_tip) { tipc *t = w->ctl; if (!t) { if (m == 0x81) { t = w->ctl = calloc(1, sizeof *t); t->maxw = -1; t->act = 1; } return defp(w, m, wp, lp); }
+    switch (m) {
+    case 0x404: case 0x432: t->n++; return 1;                      /* TTM_ADDTOOLA/W */
+    case 0x405: case 0x433: if (t->n > 0) t->n--; return 0;         /* TTM_DELTOOLA/W */
+    case 0x40d: return t->n;                                        /* TTM_GETTOOLCOUNT */
+    case 0x401: t->act = (int)wp; return 0;                         /* TTM_ACTIVATE */
+    case 0x403: if (wp < 4) t->delay[wp] = (uint32_t)lp; return 0;  /* TTM_SETDELAYTIME */
+    case 0x415: return wp < 4 ? (t->delay[wp] ? t->delay[wp] : (wp == 3 ? 500 : wp == 2 ? 5000 : 100)) : 0;   /* TTM_GETDELAYTIME */
+    case 0x418: { int o = t->maxw; t->maxw = (int)lp; return o; }   /* TTM_SETMAXTIPWIDTH */
+    case 0x419: return t->maxw;                                     /* TTM_GETMAXTIPWIDTH */
+    case 0x406: case 0x434: case 0x40c: case 0x439: case 0x407: case 0x41c: case 0x411: case 0x412: case 0x413: case 0x414: case 0x41a: case 0x41b: case 0x41d: case 0x420: case 0x421: return 1;
+    case 0x408: case 0x435: case 0x40a: case 0x437: case 0x40b: case 0x438: case 0x40e: case 0x43b: return 0;   /* nothing to report back */
+    }
+    return defp(w, m, wp, lp); }
+static void ctl_init(void) { static int once; if (once) return; once = 1; static const struct { const char *n; wndproc p; uint32_t st; } c[] = {{"BUTTON", (wndproc)p_button, 0}, {"STATIC", (wndproc)p_static, 8}, {"EDIT", (wndproc)p_edit, 8}, {"LISTBOX", (wndproc)p_list, 8}, {"COMBOBOX", (wndproc)p_combo, 0}, {"COMBOBOXEX32", (wndproc)p_combo, 0}, {"SCROLLBAR", (wndproc)p_sbar, 0}, {"msctls_progress32", (wndproc)p_prog, 0}, {"msctls_trackbar32", (wndproc)p_track, 0}, {"msctls_updown32", (wndproc)p_updn, 0}, {"ToolbarWindow32", (wndproc)p_tbar, 8}, {"ReBarWindow32", (wndproc)p_rebar, 0}, {"SysTabControl32", (wndproc)p_tab, 8}, {"msctls_statusbar32", (wndproc)p_status, 8}, {"SysTreeView32", (wndproc)p_tree, 8}, {"SysListView32", (wndproc)p_lview, 8}, {"SysLink", (wndproc)p_static, 0}, {"RichEdit20W", (wndproc)p_rich, 8}, {"RICHEDIT50W", (wndproc)p_rich, 8}, {"SysHeader32", (wndproc)p_none, 0}, {"tooltips_class32", (wndproc)p_tip, 0}, {"SysPager", (wndproc)p_none, 0}, {"SysAnimate32", (wndproc)p_none, 0}, {"msctls_hotkey32", (wndproc)p_edit, 0}, {"SysDateTimePick32", (wndproc)p_edit, 0}, {"#32770", (wndproc)p_dialog, 8}, {"MDIClient", (wndproc)P_MDICLIENT, 0}}; for (int i = 0; i < (int)(sizeof c / sizeof *c); i++) regc(c[i].n, (wndproc)W32_PROC(c[i].p), c[i].st, 0, i == 25 ? 30 : 8, 0, 0, (void *)32512, strcmp(c[i].n, "#32770") ? 0 : (gobj *)16, 0, 0, 1); }

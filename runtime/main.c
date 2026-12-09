@@ -64,6 +64,11 @@ static void start(int argc, char **argv) {
        jumps into that code, which DAISY cannot run (only code rewritten ahead of time runs). Every one of them has an
        interpreter for the scripts: the command line chooses it, and it overrides the saved settings. */
     char **av = argv + 1; int ac = argc - 1; char **nav = 0;
+    /* the arguments a store's launch entry starts it with (W64_ARGS, from the app's LSEnvironment; intake.py winargs:
+       commas, or 0x1f when an argument holds a comma), when the Mac started it with none */
+    { static char *wav[64]; const char *wx = getenv("W64_ARGS");
+      if (!ac && wx && *wx) { const char *sep = *wx == 0x1f ? "\x1f" : ","; char *c = strdup(wx), *t; int k = 0;
+          for (t = strtok(c, sep); t && k < 63; t = strtok(0, sep)) wav[k++] = t; av = wav; ac = k; } }
     { char *h = win2host(exe_win); int fd = h ? open(h, O_RDONLY) : -1; free(h); struct stat st;
       if (fd >= 0 && !fstat(fd, &st) && st.st_size > 0) {
           void *m = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);

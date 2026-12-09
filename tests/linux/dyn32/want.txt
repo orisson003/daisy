@@ -1,0 +1,7 @@
+argc 2 first-arg
+-42  3.14 beef str z 4294967295|ab  |
+snprintf ok
+libm 1.414214 0.841471 1024.0 2.718282
+malloc ok
+threads total 1200010 main tls 5
+done

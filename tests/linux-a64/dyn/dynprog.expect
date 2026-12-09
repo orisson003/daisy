@@ -1,0 +1,14 @@
+lib_inited 42
+shared_counter 7
+lib_add 12
+tcount 8
+mine 1000
+pick 15
+via_table 30
+ldmul_hi 4002400000000000
+vadd_x1000 70302000
+swap_x100 -8499875
+big 552211
+sum9 936
+format -42|str|3.14|1.500000|123456789012|Z|ff
+format_len 39

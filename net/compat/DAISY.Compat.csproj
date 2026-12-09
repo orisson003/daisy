@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What .NET Framework programs use that .NET 8 dropped, rebuilt for DAISY: compiled ahead of time with the program.
+       Types keep their Framework names (System.Windows.Forms.MenuItem ...); netfix points a program's references here. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>DAISY.Compat</AssemblyName>
+    <Nullable>disable</Nullable>
+    <NoWarn>CA1416;CS0618;SYSLIB0003;SYSLIB0012</NoWarn>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=/daisy/net/compat</PathMap>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+</Project>

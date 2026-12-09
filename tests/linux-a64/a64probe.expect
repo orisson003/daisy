@@ -1,0 +1,16 @@
+argc 1
+fib20 6765
+vsum 45
+vdsum_x1000 50000
+table 27
+pick 27
+switch 307
+char_unsigned 1
+x18 4661
+tp_ok 1
+fp 4987
+jumptable 305
+computed_goto 6694
+signal 10
+thread 610
+lifted

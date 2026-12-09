@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 #include <math.h>
 #include <time.h>
 #include <errno.h>
@@ -25,7 +26,7 @@ static int ncpu(void) { int n = 1; size_t l = 4; sysctlbyname("hw.logicalcpu", &
 static int tn(void) { return t_team ? t_team->n : 1; }
 typedef struct { team *t; int num, argc; void *fn; uint64_t a[32]; } fjob;
 static void call(fjob *j) { team *o = t_team; int on = t_num; uint32_t od = t_dyn, os = t_single; t_team = j->t; t_num = j->num; t_dyn = t_single = 0; uint64_t *a = j->a;
-#ifdef __aarch64__
+#if W64_LIFTED
     a64_call64((uint64_t)(uintptr_t)j->fn, 32, a);   /* all 32: past the eighth they are stack arguments, which a slot does not carry */
 #else
     ((WINAPI64 void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))j->fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26], a[27], a[28], a[29], a[30], a[31]);
@@ -111,18 +112,31 @@ K(GetConsoleCursorInfo, int, void *h, uint32_t *o) { o[0] = 25; o[1] = 1; return
 K(SetConsoleCursorInfo, int, void *h, void *o) { return 1; }
 K(GetNumberOfConsoleInputEvents, int, void *h, uint32_t *n) { *n = 0; return 1; }
 K(WaitForMultipleObjectsEx, uint32_t, uint32_t n, void *h, int all, uint32_t ms, int al) { return ((WINAPI64 uint32_t (*)(uint32_t, void *, int, uint32_t))w64_native_fn("KERNEL32.dll", "WaitForMultipleObjects"))(n, h, all, ms); }
-typedef struct { void *f, *a; } qwi; static void *qrun(void *p) { qwi q = *(qwi *)p; free(p); w64_thread_attach(); ((WINAPI64 uint32_t (*)(void *))A64_FN(q.f))(q.a); return 0; }
-K(QueueUserWorkItem, int, void *f, void *a, uint32_t fl) { qwi *q = malloc(sizeof *q); q->f = f; q->a = a; pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); if (pthread_create(&t, &at, qrun, q)) { free(q); err(8); return 0; } return 1; }
+/* the work-item pool: a queue and up to 2 x the processors (WT_EXECUTELONGFUNCTION, 0x10, may add one more each)
+   worker threads that stay for the next item, as Windows' pool does. A thread per item made a program queueing
+   thousands of small items start thousands of threads. */
+typedef struct qwi { void *f, *a; struct qwi *next; } qwi;
+static qwi *g_qh, *g_qt; static int g_qthreads, g_qidle; static pthread_mutex_t g_qm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_qc = PTHREAD_COND_INITIALIZER;
+static void *qrun(void *p) { (void)p; w64_thread_attach(); pthread_mutex_lock(&g_qm);
+    for (;;) { while (!g_qh) { g_qidle++; pthread_cond_wait(&g_qc, &g_qm); g_qidle--; }
+        qwi *q = g_qh; g_qh = q->next; if (!g_qh) g_qt = 0; pthread_mutex_unlock(&g_qm);
+        ((WINAPI64 uint32_t (*)(void *))A64_FN(q->f))(q->a); free(q); pthread_mutex_lock(&g_qm); } }
+K(QueueUserWorkItem, int, void *f, void *a, uint32_t fl) { qwi *q = calloc(1, sizeof *q); if (!q) { err(8); return 0; } q->f = f; q->a = a;
+    static int cap; if (!cap) { long n = sysconf(_SC_NPROCESSORS_ONLN); cap = n > 0 ? (int)n * 2 : 8; }
+    pthread_mutex_lock(&g_qm); if (g_qt) g_qt->next = q; else g_qh = q; g_qt = q;
+    int need = !g_qidle && (g_qthreads < cap || (fl & 0x10)); if (need) g_qthreads++; pthread_cond_signal(&g_qc); pthread_mutex_unlock(&g_qm);
+    if (need) { pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); int e = pthread_create(&t, &at, qrun, 0); pthread_attr_destroy(&at);
+        if (e) { pthread_mutex_lock(&g_qm); g_qthreads--; int none = !g_qthreads; pthread_mutex_unlock(&g_qm); if (none) { err(8); return 0; } } }
+    return 1; }
 K(HeapQueryInformation, int, void *h, int c, uint32_t *o, uint64_t n, uint64_t *r) { if (o && n >= 4) *o = 2; if (r) *r = 4; return 1; }
 K(RtlCaptureStackBackTrace, uint16_t, uint32_t s, uint32_t n, void **o, uint32_t *h) { return 0; }
 K(GetComputerNameA, int, char *o, uint32_t *n) { if (*n < 4) { *n = 4; err(111); return 0; } strcpy(o, "MAC"); *n = 3; return 1; }
 NO(KERNEL32, GetLogicalProcessorInformationEx, 50, 0) NO(KERNEL32, PeekConsoleInputW, 6, 0) NO(KERNEL32, PeekConsoleInputA, 6, 0) NO(KERNEL32, ReadConsoleInputW, 6, 0) NO(KERNEL32, ReadConsoleInputA, 6, 0) NO(KERNEL32, GetConsoleTitleW, 6, 0)  NO(KERNEL32, CancelSynchronousIo, 1168, 0)   NO(KERNEL32, OpenFileMappingA, 2, 0) NO(KERNEL32, GetNamedPipeHandleStateW, 6, 0) NO(KERNEL32, Module32FirstW, 18, 0) NO(KERNEL32, Module32NextW, 18, 0) NO(KERNEL32, FindFirstVolumeW, 18, ~0ull) NO(KERNEL32, Wow64DisableWow64FsRedirection, 1, 0) NO(KERNEL32, Wow64RevertWow64FsRedirection, 1, 0)
 /* registry: empty. Keys cannot be made or found. */
-NO(advapi32, RegCreateKeyW, 0, 5) NO(advapi32, RegDeleteKeyW, 0, 2) NO(advapi32, RegDeleteKeyExW, 0, 2) NO(advapi32, RegDeleteValueW, 0, 2) NO(advapi32, RegEnumKeyA, 0, 259) NO(advapi32, RegEnumKeyExA, 0, 259) NO(advapi32, RegEnumKeyExW, 0, 259) NO(advapi32, RegEnumValueA, 0, 259) NO(advapi32, RegEnumValueW, 0, 259) NO(advapi32, RegFlushKey, 0, 0) NO(advapi32, RegGetValueW, 0, 2) NO(advapi32, RegQueryInfoKeyW, 0, 2) NO(advapi32, RegNotifyChangeKeyValue, 0, 2) NO(advapi32, RegConnectRegistryW, 0, 53)
-NO(advapi32, EventRegister, 0, 0) NO(advapi32, EventUnregister, 0, 0) NO(advapi32, EventWriteTransfer, 0, 0) NO(advapi32, EventSetInformation, 0, 0) NO(advapi32, RegisterEventSourceW, 5, 0) NO(advapi32, RegisterEventSourceA, 5, 0) NO(advapi32, GetTokenInformation, 5, 0) NO(advapi32, AllocateAndInitializeSid, 5, 0) NO(advapi32, LookupAccountSidW, 1332, 0)
+NO(advapi32, RegConnectRegistryW, 0, 53)
+NO(advapi32, EventRegister, 0, 0) NO(advapi32, EventUnregister, 0, 0) NO(advapi32, EventWriteTransfer, 0, 0) NO(advapi32, EventSetInformation, 0, 0) NO(advapi32, RegisterEventSourceW, 5, 0) NO(advapi32, RegisterEventSourceA, 5, 0) 
 W64(advapi32, CryptAcquireContextW, int, void **h, void *a, void *b, uint32_t t, uint32_t f) { *h = (void *)1; return 1; }
 NO(avicap32, capGetDriverDescriptionA, 0, 0) NO(shlwapi, SHLoadIndirectString, 0, 0x80004005) NO(dwrite, DWriteCreateFactory, 0, 0x80004005) NO(d2d1, D2D1CreateFactory, 0, 0x80004005)
-NO(crypt32, CertOpenSystemStoreW, 2, 0) NO(crypt32, CertOpenStore, 2, 0) NO(crypt32, CertEnumCertificatesInStore, 2, 0) NO(crypt32, CertCloseStore, 0, 1)
 
 W64(ole32, CoTaskMemAlloc, void *, uint64_t n) { return malloc(n); }
 W64(rpcrt4, UuidCreate, uint32_t, uint8_t *u) { arc4random_buf(u, 16); u[7] = (u[7] & 15) | 0x40; u[8] = (u[8] & 63) | 0x80; return 0; }
@@ -182,18 +196,18 @@ B(BCryptFinishHash, bch *x, uint8_t *o, uint32_t n, uint32_t f) { if (n < (uint3
 B(BCryptDestroyHash, bch *x) { free(x); return 0; }
 B(BCryptSetProperty, void *h, void *p, void *v, uint32_t n, uint32_t f) { return 0xc00000bbu; }
 /* ---- desktop pieces: no theme engine, no printers, no sessions */
-NO(uxtheme, IsThemeActive, 0, 0) NO(uxtheme, OpenThemeData, 0, 0) NO(uxtheme, SetWindowTheme, 0, 0) NO(uxtheme, SetWindowThemeAttribute, 0, 0) NO(uxtheme, GetThemeSysFont, 0, 0x80004005) NO(uxtheme, GetThemeColor, 0, 0x80004005) NO(uxtheme, IsAppThemed, 0, 0)
+NO(uxtheme, OpenThemeData, 0, 0) NO(uxtheme, SetWindowTheme, 0, 0) NO(uxtheme, SetWindowThemeAttribute, 0, 0) NO(uxtheme, GetThemeSysFont, 0, 0x80004005) NO(uxtheme, GetThemeColor, 0, 0x80004005) NO(uxtheme, IsAppThemed, 0, 0)
 NO(dwmapi, DwmDefWindowProc, 0, 0) NO(dwmapi, DwmEnableBlurBehindWindow, 0, 0x80004005) NO(dwmapi, DwmExtendFrameIntoClientArea, 0, 0x80004005) NO(dwmapi, DwmGetWindowAttribute, 0, 0x80004005) NO(dwmapi, DwmSetWindowAttribute, 0, 0x80004005)
 /* composition reads as off, as on the 32-bit layer: a program that sees it on removes the Windows caption and draws
    its own title bar in the client area (WinMerge 64 drew a second title row under the Mac one) */
 W64(dwmapi, DwmIsCompositionEnabled, uint32_t, int *o) { if (o) *o = 0; return 0; }
-NO(advapi32, DuplicateToken, 5, 0) NO(advapi32, GetNamedSecurityInfoW, 0, 5) NO(advapi32, GetEffectiveRightsFromAclW, 0, 5) NO(advapi32, BuildTrusteeWithSidW, 0, 0) NO(advapi32, AccessCheck, 5, 0) NO(advapi32, FreeSid, 0, 0) NO(advapi32, GetLengthSid, 0, 0)
+W64(advapi32, DuplicateToken, int, void *t, uint32_t l, void **o) { if (!o) return 0; *o = t; return 1; } NO(advapi32, GetNamedSecurityInfoW, 0, 5) NO(advapi32, GetEffectiveRightsFromAclW, 0, 5) NO(advapi32, BuildTrusteeWithSidW, 0, 0) NO(advapi32, AccessCheck, 5, 0) NO(advapi32, FreeSid, 0, 0) 
 NO(imm32, ImmAssociateContextEx, 0, 1) NO(imm32, ImmGetDefaultIMEWnd, 0, 0) NO(imm32, ImmGetOpenStatus, 0, 0) NO(imm32, ImmGetVirtualKey, 0, 0)
 NO(ole32, OleSetClipboard, 0, 0) NO(ole32, OleGetClipboard, 0, 0x80004005) NO(ole32, OleFlushClipboard, 0, 0) NO(ole32, OleIsCurrentClipboard, 0, 1) NO(ole32, ReleaseStgMedium, 0, 0) NO(ole32, CoLockObjectExternal, 0, 0)
 W64(ole32, CoCreateGuid, uint32_t, uint8_t *u) { arc4random_buf(u, 16); u[7] = (u[7] & 15) | 0x40; u[8] = (u[8] & 63) | 0x80; return 0; }
 W64(ole32, StringFromGUID2, int, const uint8_t *g, uint16_t *o, int n) { char b[48]; uint32_t a; uint16_t c, d; memcpy(&a, g, 4); memcpy(&c, g + 4, 2); memcpy(&d, g + 6, 2); int k = snprintf(b, 48, "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", a, c, d, g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]); if (n < k + 1) return 0; n2w(b, o, n); return k + 1; }
 NO(shell32, SHGetFileInfoW, 0, 0) NO(shell32, SHGetStockIconInfo, 0, 0x80004005) NO(shell32, SHGetPathFromIDListW, 0, 0) NO(shell32, SHGetKnownFolderIDList, 0, 0x80070002)
-NO(wtsapi32, WTSQuerySessionInformationW, 0, 0) NO(KERNEL32, GetGeoInfoW, 0, 0) NO(KERNEL32, GetUserGeoID, 0, 244) NO(KERNEL32, FindFirstChangeNotificationW, 50, ~0ull) NO(KERNEL32, GetVolumePathNamesForVolumeNameW, 18, 0) NO(KERNEL32, GetVolumeNameForVolumeMountPointW, 18, 0) NO(KERNEL32, CheckRemoteDebuggerPresent, 0, 0) NO(KERNEL32, WTSGetActiveConsoleSessionId, 0, 1) NO(KERNEL32, GetProductInfo, 0, 0) NO(KERNEL32, SetSearchPathMode, 0, 1) NO(KERNEL32, RegisterWaitForSingleObject, 50, 0) NO(KERNEL32, UnregisterWaitEx, 0, 1) 
+NO(wtsapi32, WTSQuerySessionInformationW, 0, 0) NO(wtsapi32, WTSRegisterSessionNotification, 0, 1) NO(wtsapi32, WTSUnRegisterSessionNotification, 0, 1) NO(KERNEL32, GetGeoInfoW, 0, 0) NO(KERNEL32, GetUserGeoID, 0, 244) NO(KERNEL32, FindFirstChangeNotificationW, 50, ~0ull) NO(KERNEL32, GetVolumePathNamesForVolumeNameW, 18, 0) NO(KERNEL32, GetVolumeNameForVolumeMountPointW, 18, 0) NO(KERNEL32, CheckRemoteDebuggerPresent, 0, 0) NO(KERNEL32, WTSGetActiveConsoleSessionId, 0, 1) NO(KERNEL32, GetProductInfo, 0, 0) NO(KERNEL32, SetSearchPathMode, 0, 1) NO(KERNEL32, RegisterWaitForSingleObject, 50, 0) NO(KERNEL32, UnregisterWaitEx, 0, 1) 
 W64(KERNEL32, NtQueryTimerResolution, uint32_t, uint32_t *a, uint32_t *b, uint32_t *c) { *a = 156250; *b = 5000; *c = 10000; return 0; }
 NO(gdi32, SetGraphicsMode, 0, 1) NO(gdi32, SetWorldTransform, 0, 1) NO(gdi32, SetLayout, 0, 0) NO(gdi32, AddFontMemResourceEx, 0, 0) NO(gdi32, RemoveFontMemResourceEx, 0, 0) NO(gdi32, RemoveFontResourceExW, 0, 0)
 C(_get_initial_narrow_environment, char **, void) { return w64_penv(); }
@@ -211,23 +225,13 @@ W64(ole32, CoIncrementMTAUsage, uint32_t, void **c) { *c = (void *)1; return 0; 
 NO(ole32, CoDecrementMTAUsage, 0, 0)
 NO(winhttp, WinHttpGetProxyForUrl, 12180, 0)
 
-/* GDI+ is not here (status 18, not initialized). A program that runs GDI+'s background work itself
-   (SuppressBackgroundThread) calls the hook GdiplusStartup hands back whatever the status (SumatraPDF): it gets
-   ones that do nothing rather than a null pointer. */
-W64(gdiplus, GdiplusNotificationHook, int, uint64_t *tok) { if (tok) *tok = 0; return 18; }
-W64(gdiplus, GdiplusNotificationUnhook, int, uint64_t tok) { (void)tok; return 0; }
-W64(gdiplus, GdiplusStartup, int, uint64_t *tok, const uint32_t *in, void **out) {
-    void *w64_native_fn(const char *, const char *);   /* the table's entries, which the program's code can call */
-    if (tok) *tok = 0;
-    if (out && in && in[4]) { out[0] = w64_native_fn("gdiplus.dll", "GdiplusNotificationHook"); out[1] = w64_native_fn("gdiplus.dll", "GdiplusNotificationUnhook"); }
-    return 18;
-}
+/* GDI+ for 64-bit programs: gdip.m */
 /* local security policy (7-Zip asks for the large-pages right): no policy store here, access denied like a normal user */
-W64(advapi32, LsaOpenPolicy, uint32_t, void *sys, void *attr, uint32_t acc, void **h) { if (h) *h = 0; return 0xC0000022; }
+W64(advapi32, LsaOpenPolicy, uint32_t, void *sys, void *attr, uint32_t acc, void **h) { if (h) *h = 0; if (acc & ~0x00020800u) return 0xC0000022; if (h) *h = (void *)(uint64_t)0x15a0; return 0; }   /* name and SID lookups (gap2.c) open; any other right is denied */
 W64(advapi32, LsaClose, uint32_t, void *h) { return 0; }
 W64(advapi32, LsaAddAccountRights, uint32_t, void *h, void *sid, void *r, uint32_t n) { return 0xC0000022; }
-W64(advapi32, LsaNtStatusToWinError, uint32_t, uint32_t s) { return s == 0xC0000022 ? 5 : s ? 317 : 0; }
-W64(advapi32, LsaFreeMemory, uint32_t, void *p) { return 0; }
+W64(advapi32, LsaNtStatusToWinError, uint32_t, uint32_t s) { return s == 0xC0000022 ? 5 : s == 0xC0000073 || s == 0x107 ? 1332 : s == 0xC000000D ? 87 : s ? 317 : 0; }
+W64(advapi32, LsaFreeMemory, uint32_t, void *p) { free(p); return 0; }   /* the lookups' blocks (gap2.c) are malloc'd */
 
 /* IMalloc on the task allocator: DirectX's shader compiler (in Flameshot's Qt) cannot start without one, and its
    cleanup then crashed on the thread-local it never made */
@@ -382,3 +386,65 @@ K(RoActivateInstance, uint32_t, hstr *cls, void **o) {
     return uf_make(f, o); }
 W64(ole32, CoGetMalloc, uint32_t, uint32_t ctx, void **o) { if (!o) return 0x80070057u; *o = &im_obj; return 0; }
 W64(shell32, SHGetMalloc, uint32_t, void **o) { if (!o) return 0x80070057u; *o = &im_obj; return 0; }
+
+/* urlmon FindMimeFromData: the MIME type of some data, as Internet Explorer's sniffer decides it. The first bytes win
+   when they are a known signature; otherwise the type the caller proposed, then the name's extension, then text or
+   binary from the bytes themselves. Without FMFD_RETURNUPDATEDIMGMIMES (0x20) Windows still names PNG and JPEG by
+   their old IE names (image/x-png, image/pjpeg), and programs compare against those. The answer is allocated with
+   CoTaskMemAlloc (malloc here) and the caller frees it with CoTaskMemFree. Greenshot asks it for each image it is
+   given by drag and drop or the clipboard. */
+static int mime_ci(const uint8_t *b, uint32_t n, const char *s) { size_t k = strlen(s); return n >= k && !strncasecmp((const char *)b, s, k); }
+static const char *mime_bytes(const uint8_t *b, uint32_t n, int upd, int *sure) {
+    *sure = 1;
+    if (n >= 8 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8)) return upd ? "image/png" : "image/x-png";
+    if (n >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) return upd ? "image/jpeg" : "image/pjpeg";
+    if (n >= 6 && (!memcmp(b, "GIF87a", 6) || !memcmp(b, "GIF89a", 6))) return "image/gif";
+    if (n >= 14 && b[0] == 'B' && b[1] == 'M') return "image/bmp";
+    if (n >= 4 && (!memcmp(b, "II*\0", 4) || !memcmp(b, "MM\0*", 4))) return "image/tiff";
+    if (n >= 4 && !memcmp(b, "\0\0\1\0", 4)) return "image/x-icon";
+    if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)) return "image/webp";
+    if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WAVE", 4)) return "audio/wav";
+    if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "AVI ", 4)) return "video/avi";
+    if (n >= 4 && !memcmp(b, "%PDF", 4)) return "application/pdf";
+    if (n >= 2 && !memcmp(b, "%!", 2)) return "application/postscript";
+    if (n >= 4 && !memcmp(b, "PK\3\4", 4)) return "application/x-zip-compressed";
+    if (n >= 2 && b[0] == 0x1f && b[1] == 0x8b) return "application/x-gzip-compressed";
+    if (n >= 2 && b[0] == 'M' && b[1] == 'Z') return "application/x-msdownload";
+    if (n >= 5 && !memcmp(b, "{\\rtf", 5)) return "text/richtext";
+    if (n >= 3 && (!memcmp(b, "ID3", 3) || (b[0] == 0xff && (b[1] & 0xe0) == 0xe0))) return "audio/mpeg";
+    if (n >= 8 && !memcmp(b + 4, "ftyp", 4)) return "video/mp4";
+    uint32_t i = 0; if (n >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf) i = 3;   /* a UTF-8 mark */
+    while (i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n')) i++;
+    if (mime_ci(b + i, n - i, "<?xml")) return "text/xml";
+    static const char *html[] = {"<!doctype html", "<html", "<head", "<body", "<script", "<title", "<table", "<a href", "<div", "<p>", "<br", "<iframe", 0};
+    for (int k = 0; html[k]; k++) if (mime_ci(b + i, n - i, html[k])) return "text/html";
+    *sure = 0;
+    if (!n) return 0;
+    for (i = 0; i < n; i++) if (b[i] < 0x20 && b[i] != '\t' && b[i] != '\r' && b[i] != '\n' && b[i] != 0x0c && b[i] != 0x1b) return "application/octet-stream";
+    return "text/plain";
+}
+static const char *mime_ext(const char *u, int upd) {
+    const char *q = u + strcspn(u, "?#"), *d = q; while (d > u && d[-1] != '.' && d[-1] != '/' && d[-1] != '\\') d--;
+    if (d == u || d[-1] != '.') return 0;
+    char e[16]; size_t k = (size_t)(q - d); if (k >= sizeof e) return 0; for (size_t i = 0; i < k; i++) e[i] = (char)tolower((unsigned char)d[i]); e[k] = 0;
+    static const char *t[][2] = {{"png", 0}, {"jpg", 0}, {"jpeg", 0}, {"jpe", 0}, {"gif", "image/gif"}, {"bmp", "image/bmp"}, {"dib", "image/bmp"},
+        {"tif", "image/tiff"}, {"tiff", "image/tiff"}, {"ico", "image/x-icon"}, {"webp", "image/webp"}, {"svg", "image/svg+xml"},
+        {"pdf", "application/pdf"}, {"ps", "application/postscript"}, {"zip", "application/x-zip-compressed"}, {"gz", "application/x-gzip-compressed"},
+        {"htm", "text/html"}, {"html", "text/html"}, {"xml", "text/xml"}, {"txt", "text/plain"}, {"css", "text/css"}, {"js", "application/javascript"},
+        {"json", "application/json"}, {"rtf", "application/msword"}, {"mp3", "audio/mpeg"}, {"wav", "audio/wav"}, {"avi", "video/avi"},
+        {"mp4", "video/mp4"}, {"exe", "application/x-msdownload"}, {"dll", "application/x-msdownload"}, {0, 0}};
+    for (int i = 0; t[i][0]; i++) if (!strcmp(e, t[i][0])) return t[i][1] ? t[i][1] : i == 0 ? (upd ? "image/png" : "image/x-png") : (upd ? "image/jpeg" : "image/pjpeg");
+    return 0;
+}
+W64(urlmon, FindMimeFromData, uint32_t, void *bc, const uint16_t *url, const void *buf, uint32_t n, const uint16_t *prop, uint32_t fl, uint16_t **out, uint32_t res) {
+    if (!out || (!buf && !url)) return 0x80070057;   /* E_INVALIDARG */
+    *out = 0; int upd = (fl & 0x20) != 0, sure = 0; char u8[1024] = "", p8[256] = "";
+    if (url) w64_wide(url, u8, sizeof u8); if (prop) w64_wide(prop, p8, sizeof p8);
+    const char *m = buf ? mime_bytes(buf, n, upd, &sure) : 0;
+    if (!sure) { const char *e = url ? mime_ext(u8, upd) : 0;
+        if (p8[0]) m = p8; else if (e) m = e; }
+    if (!m) return 0x80004005;   /* E_FAIL: no data and nothing in the name */
+    size_t k = strlen(m); uint16_t *o = malloc((k + 1) * 2); if (!o) return 0x8007000e;
+    for (size_t i = 0; i <= k; i++) o[i] = (uint8_t)m[i];
+    *out = o; return 0;
+}

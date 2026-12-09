@@ -1,0 +1,36 @@
+--- a/mono/mini/mini-runtime.c
++++ b/mono/mini/mini-runtime.c
+@@ -2688,6 +2688,15 @@
+ 
+ 		if (mono_aot_only) {
+ 			char *fullname = mono_method_get_full_name (method);
++			/* DAISY_AOT_TRACE: which image the method is in, the file that image was opened from, and whether an
++			   ahead-of-time image is attached to it - the facts that tell a missing method from an unloaded image */
++			if (g_getenv ("DAISY_AOT_TRACE")) {
++				MonoImage *im = m_class_get_image (method->klass);
++				fprintf (stderr, "daisy-aot: no code for %s (token 0x%x) in image %s file %s aot %p wrapper %d\n", fullname,
++					method->token, im ? im->assembly_name : "?", im ? im->filename : "?", im ? (void *)im->aot_module : NULL,
++					(int)method->wrapper_type);
++				fflush (stderr);
++			}
+ 			mono_error_set_execution_engine (error, "Attempting to JIT compile method '%s' while running in aot-only mode. See https://docs.microsoft.com/xamarin/ios/internals/limitations for more information.\n", fullname);
+ 			g_free (fullname);
+ 
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -78,6 +78,7 @@
+ 		if (n > 1 && !strncmp (p, cwd, n) && p [n] == '/' && g_ascii_isalpha (p [n + 1]) && p [n + 2] == ':')
+ 			p = p + n + 1;
+ 	}
++	if (g_getenv ("DAISY_PATH_TRACE") && w) { fprintf (stderr, "daisy-path: %s (root %s)\n", w, root ? root : "unset"); fflush (stderr); }
+ 	if (!p || !root || !g_ascii_isalpha (p [0]) || p [1] != ':' || (p [2] && p [2] != '\\' && p [2] != '/'))
+ 		return w;
+ 	if (!p [2])
+@@ -90,6 +91,7 @@
+ 	for (gchar *q = r; *q; q++)
+ 		if (*q == '\\')
+ 			*q = '/';
++	if (g_getenv ("DAISY_PATH_TRACE")) { fprintf (stderr, "daisy-path: -> %s\n", r); fflush (stderr); }
+ 	return r;
+ }
+ #define mono_unicode_to_external_checked(n, e) daisy_host_path (mono_unicode_to_external_checked (n, e))

@@ -125,7 +125,7 @@ void pe2_layer_trace(CAMetalLayer *ly) {
 }
 #else
 /* Frames reach the window as IOSurfaces set as the layer's contents, the way the window's own drawing reaches it.
-   CAMetalLayer drawables presented from a converted program were never shown (presentedTime 0 on Intel, M1 and M6)
+   CAMetalLayer drawables presented from a converted program were never shown (presentedTime 0 on Intel and Apple-silicon Macs)
    although the layer itself was on screen. Three surfaces in turn, so the compositor always sees a new one. */
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>

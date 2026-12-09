@@ -1,0 +1,62 @@
+--- a/mono/metadata/marshal.c
++++ b/mono/metadata/marshal.c
+@@ -5625,7 +5625,40 @@
+ 	return mono_array_addr_with_size_fast (MONO_HANDLE_RAW (arrayobj), esize, index);
+ }
+ #endif
++
++/*
++ * An embedder that runs Windows code in the same process (DAISY's Unity route: the engine and the game's plug-ins
++ * keep the Windows x64 convention) converts the function pointers the scripts exchange with that code through
++ * Marshal: GetFunctionPointerForDelegate's native-to-managed wrapper (Mac convention) becomes an entry with the
++ * Windows convention, and a Windows function pointer handed to GetDelegateForFunctionPointer becomes a Mac entry.
++ * Each hook gets the delegate type's full name (nested types joined by '+') and the pointer, and returns the pointer
++ * to use; it answers with the pointer unchanged for a type it does not know. Without hooks (the default) nothing
++ * changes. Delegate arguments of P/Invokes are not passed here: the embedder converts those at the call.
++ */
++typedef gpointer (*MonoUnityFtnptrHook) (const char *delegate_type, gpointer ftn);
++static MonoUnityFtnptrHook unity_ftnptr_out_hook, unity_ftnptr_in_hook;
++
++MONO_API void
++mono_unity_set_ftnptr_hooks (MonoUnityFtnptrHook to_native, MonoUnityFtnptrHook from_native);
++
++void
++mono_unity_set_ftnptr_hooks (MonoUnityFtnptrHook to_native, MonoUnityFtnptrHook from_native)
++{
++	unity_ftnptr_out_hook = to_native;
++	unity_ftnptr_in_hook = from_native;
++}
+ 
++static gpointer
++unity_ftnptr_hook (MonoUnityFtnptrHook hook, MonoClass *klass, gpointer ftn)
++{
++	if (!hook || !ftn || !klass)
++		return ftn;
++	char *name = mono_type_get_full_name (klass);
++	gpointer res = hook (name, ftn);
++	g_free (name);
++	return res;
++}
++
+ MonoDelegateHandle
+ ves_icall_System_Runtime_InteropServices_Marshal_GetDelegateForFunctionPointerInternal (void *ftn, MonoReflectionTypeHandle type, MonoError *error)
+ {
+@@ -5633,13 +5666,16 @@
+ 	if (!mono_class_init_checked (klass, error))
+ 		return MONO_HANDLE_CAST (MonoDelegate, NULL_HANDLE);
+ 
+-	return mono_ftnptr_to_delegate_impl (klass, ftn, error);
++	return mono_ftnptr_to_delegate_impl (klass, unity_ftnptr_hook (unity_ftnptr_in_hook, klass, ftn), error);
+ }
+ 
+ gpointer
+ ves_icall_System_Runtime_InteropServices_Marshal_GetFunctionPointerForDelegateInternal (MonoDelegateHandle delegate, MonoError *error)
+ {
+-	return mono_delegate_to_ftnptr_impl (delegate, error);
++	gpointer res = mono_delegate_to_ftnptr_impl (delegate, error);
++	if (res && is_ok (error) && !MONO_HANDLE_IS_NULL (delegate))
++		res = unity_ftnptr_hook (unity_ftnptr_out_hook, mono_handle_class (delegate), res);
++	return res;
+ }
+ 
+ MonoBoolean

@@ -1,0 +1,16 @@
+--- a/configure.ac
++++ b/configure.ac
+@@ -4812,6 +4812,13 @@
+    i686*-linux-*)
+ 		TARGET=X86;
+ 		;;
++   i*86-*-mingw*)
++		# DAISY: a cross compiler that writes 32-bit Windows code (the runtime and images of a 32-bit Unity engine).
++		# TARGET_WIN32 is defined here because the earlier test sets it only when this machine is Windows itself; the
++		# TARGET_WIN32 automake conditional stays off (it picks Windows sources for a runtime, and this is a compiler)
++		TARGET=X86;
++		AC_DEFINE(TARGET_WIN32, 1, [Target Platform is Win32])
++		;;
+    i*86-apple-*)
+ 		TARGET=X86;
+ 		;;

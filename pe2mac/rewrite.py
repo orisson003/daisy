@@ -34,7 +34,7 @@ REG = None  # filled with the capstone instance's reg_name
 
 class Slim:
     """What is kept of one decoded instruction. A full capstone instruction with its detail is about 4 KB, and a big
-    game has millions of them: a 27 MB program passed 10 GB within 41 s and froze a 32 GB Mac. The fields the
+    game has millions of them: a 27 MB program passed 10 GB within 41 s and froze the Mac. The fields the
     rewriter reads all the time are kept; anything else (operands, opcode, ...) decodes the bytes again when asked."""
     __slots__ = ('address', 'size', 'mnemonic', 'op_str', 'bytes', 'prefix', 'imm_offset', 'disp_offset', '_cs')
     _last = (None, None)

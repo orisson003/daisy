@@ -1,0 +1,6 @@
+hello from mips64el Linux, argc 1, path
+malloc 100
+libm 1.414214 0.841471 1414.214
+long double 0.33333333333333333333
+threads 1100 2100 total 3200 main tl 100
+dlopen 144 plug-7

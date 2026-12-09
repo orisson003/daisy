@@ -53,9 +53,9 @@ NO(KERNEL32, Module32First, 18, 0) NO(KERNEL32, Module32Next, 18, 0)
 NO(KERNEL32, OpenEventW, 2, 0) NO(KERNEL32, OpenFileMappingW, 2, 0) NO(KERNEL32, FindFirstStreamW, 38, ~0ull) NO(KERNEL32, FindNextStreamW, 38, 0) NO(KERNEL32, GetOverlappedResult, 6, 0)
   NO(KERNEL32, CreateSymbolicLinkW, 1314, 0)  NO(KERNEL32, GetCommState, 6, 0) NO(KERNEL32, SetCommState, 6, 0)
 /* security: the Mac decides; there are no Windows privileges to raise */
-NO(advapi32, LookupPrivilegeValueW, 1313, 0) NO(advapi32, AdjustTokenPrivileges, 1300, 0) NO(advapi32, GetFileSecurityW, 5, 0) NO(advapi32, SetFileSecurityW, 5, 0) NO(advapi32, RegSetValueExW, 5, 5)
+NO(advapi32, LookupPrivilegeValueW, 1313, 0) NO(advapi32, AdjustTokenPrivileges, 1300, 0) NO(advapi32, GetFileSecurityW, 5, 0) NO(advapi32, SetFileSecurityW, 5, 0) 
 /* no devices of these kinds */
-NO(winmm, midiOutOpen, 0, 2) NO(winmm, midiStreamOpen, 0, 2) NO(winmm, midiOutGetDevCapsA, 0, 2) NO(winmm, midiOutGetDevCapsW, 0, 2) NO(winmm, waveInOpen, 0, 2) NO(winmm, waveInGetDevCapsW, 0, 2) NO(winmm, timeSetEvent, 0, 0) NO(winmm, timeKillEvent, 0, 97)
+NO(winmm, midiOutOpen, 0, 2) NO(winmm, midiStreamOpen, 0, 2) NO(winmm, midiOutGetDevCapsA, 0, 2) NO(winmm, midiOutGetDevCapsW, 0, 2) NO(winmm, timeSetEvent, 0, 0) NO(winmm, timeKillEvent, 0, 97)
 NO(winmm, midiOutClose, 0, 5) NO(winmm, midiOutReset, 0, 5) NO(winmm, midiOutShortMsg, 0, 5) NO(winmm, midiOutLongMsg, 0, 5) NO(winmm, midiOutPrepareHeader, 0, 5) NO(winmm, midiOutUnprepareHeader, 0, 5) NO(winmm, midiStreamClose, 0, 5) NO(winmm, midiStreamStop, 0, 5)
 NO(imm32, ImmNotifyIME, 0, 0) NO(imm32, ImmSetCompositionWindow, 0, 0) NO(imm32, ImmSetCandidateWindow, 0, 0) NO(imm32, ImmGetCompositionStringW, 0, 0) NO(imm32, ImmSetCompositionStringW, 0, 0) NO(imm32, ImmGetCandidateListW, 0, 0) NO(imm32, ImmGetProperty, 0, 0)
 NO(setupapi, SetupDiGetDeviceRegistryPropertyA, 13, 0) NO(setupapi, SetupDiGetDeviceInterfaceDetailA, 13, 0) NO(user32, GetRawInputDeviceInfoA, 0, 0xffffffff)
@@ -195,12 +195,16 @@ static void *g_clip;
 W64(user32, ChangeDisplaySettingsW, int, void *m, uint32_t f) { return 0; }
 
 /* C library */
+#ifndef DAISY_W32   /* 64-bit only: the 32-bit window layer's invokers carry no floating-point arguments ("w32: floating-point
+                      argument not supported (double x)" at every 32-bit GUI start); 32-bit programs get the C library
+                      from runtime/crt32.c */
 W64(msvcrt, _j0, double, double x) { return j0(x); }
 W64(msvcrt, _j1, double, double x) { return j1(x); }
 W64(msvcrt, _jn, double, int n, double x) { return jn(n, x); }
 W64(msvcrt, _y0, double, double x) { return y0(x); }
 W64(msvcrt, _y1, double, double x) { return y1(x); }
 W64(msvcrt, _yn, double, int n, double x) { return yn(n, x); }
+#endif
 #ifndef DAISY_W32   /* 64-bit C++ names */
 static WINAPI64 void ti_dtor(void *t) {} static WINAPI64 void cxx_term(void) { fprintf(stderr, "w64: terminate\n"); abort(); }
 __attribute__((used, section("__DATA,w64nat"))) static const w64_native r_ti = {"msvcrt.dll", "??1type_info@@UEAA@XZ", (void *)ti_dtor}, r_tm = {"msvcrt.dll", "?terminate@@YAXXZ", (void *)cxx_term};

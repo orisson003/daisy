@@ -47,12 +47,15 @@ int w64_has_luajit(void) {
     return found;
 }
 #define AT(m, rva, T) ((T *)(uintptr_t)((m)->base + (rva)))
-uint8_t *w64_teb(void) { return pthread_getspecific(g_key); }
+/* every thread gets its thread block on first use: a .NET runtime, Unity's Mono (its Finalizer and GC threads) and
+   any Mac library start threads that never went through CreateThread. Without this, GetCurrentThreadId on Mono's
+   Finalizer thread read 0x48 off a NULL block and Jenga died on Intel after ~40 s. */
+uint8_t *w64_teb(void) { void w64_thread_attach(void); uint8_t *t = pthread_getspecific(g_key); if (!t) { w64_thread_attach(); t = pthread_getspecific(g_key); } return t; }
 static void w64_thread_notify(uint32_t reason);
 
 static uint8_t w64_peb[0x1000];
 void w64_thread_attach(void) {
-    if (w64_teb()) return;
+    if (pthread_getspecific(g_key)) return;
     uint8_t *t = calloc(1, 0x2000), *sp = pthread_get_stackaddr_np(pthread_self());
     *(uint64_t *)(t + 0x08) = (uint64_t)sp;
     *(uint64_t *)(t + 0x10) = (uint64_t)sp - pthread_get_stacksize_np(pthread_self());
@@ -69,16 +72,35 @@ void w64_thread_attach(void) {
        so Windows code owns them. gs:[0x60] is NOT ours: libdispatch parks a pointer there on first use, so we
        never write it. The PEB stays reachable the ABI way, through the self-pointer: gs:[0x30] -> TEB, TEB+0x60 -> PEB. */
     pthread_setspecific(g_key, t); 
-#ifndef __aarch64__
-    int w64_jit(void); if (w64_jit()) { __asm__ volatile("movq %0, %%gs:0x30; movq %1, %%gs:0x58" : : "r"(t), "r"(arr)); }
-#endif
+#ifndef DAISY_MANAGED   /* the .NET runtime owns faults in a managed program: null references become exceptions */
     w64_seh_thread();
+#endif
     w64_thread_notify(2);  /* DLL_THREAD_ATTACH: on the main thread g_nmods == 0 (modules load later), so only real new threads notify */
 }
+/* a thread is ending (its thread block's key destructor, every thread that had one): as on Windows its DLLs hear
+   DLL_THREAD_DETACH (TLS callbacks, then DllMain), its fiber-local callbacks run, the mutexes it still owns are
+   abandoned; then its TLS blocks, its place in g_tarr and its thread block are freed (each thread leaked all of them,
+   and a program that starts a thread per task grew without end). The block is put back for the callbacks, which use it. */
+void w64_k32_thread_end(void);
+static void thread_gone(void *v) {
+    uint8_t *t = v; if (!t) return;
+    pthread_setspecific(g_key, t);
+    w64_thread_notify(3);
+    w64_k32_thread_end();
+    void **arr = *(void ***)(t + 0x58);
+    pthread_mutex_lock(&g_tlsm);
+    for (int i = 0; i < g_ntarr; i++) if (g_tarr[i] == arr) { g_tarr[i] = g_tarr[--g_ntarr]; break; }
+    if (arr) for (uint32_t i = 0; i < g_tls_count; i++) free(arr[i]);
+    pthread_mutex_unlock(&g_tlsm);
+    free(arr); free(*(void **)(t + 0x1780)); free(t);
+    pthread_setspecific(g_key, 0); }
 void w64_init(void) {
-    if (pthread_key_create(&g_key, 0)) abort();
-    w64_thread_attach(); w64_seh_init();
-#ifndef __aarch64__   /* lifted code reaches the TEB through its own gs: base, not the host's */
+    if (pthread_key_create(&g_key, thread_gone)) abort();
+    w64_thread_attach();
+#ifndef DAISY_MANAGED
+    w64_seh_init();
+#endif
+#if !defined(__aarch64__) && !defined(DAISY_MANAGED)   /* lifted code reaches the TEB through its own gs: base, not the host's */
     /* the thunks read gs:[key*8]: prove that is where this macOS keeps the slot before any Windows code runs */
     uint64_t v; __asm__("movq %%gs:(%1), %0" : "=r"(v) : "r"((uint64_t)g_key * 8));
     if (v != (uint64_t)w64_teb()) { fprintf(stderr, "w64: thread slot is not at gs:[key*8]\n"); abort(); }
@@ -135,20 +157,45 @@ static const char *g_miss[4096]; static int g_nmiss; extern uint8_t w64_missing_
 /* The answer is 0, except for GDI+: there 0 is Ok, and a program trusted the bitmap or path a missing call never
    made (WinMerge jumped through it). GDI+ calls answer NotImplemented (6) instead, so the program takes its own
    failure path. */
-uint64_t w64_missing(uint32_t i) {
-    static uint8_t seen[1 << 16];
-    uint64_t ans = 0; const char *nm = i < 4096 ? g_miss[i] : 0;
+/* The answer for one missing function, by the way its family reports failure. */
+static uint64_t miss_answer(const char *nm) {
+    uint64_t ans = 0;
     if (nm && !strncasecmp(nm, "gdiplus.dll!Gdip", 16)) ans = 6;                                   /* NotImplemented */
+    /* calls that return a Win32 error code: 0 is ERROR_SUCCESS. A package query answers "not a Store app", as on
+       any desktop install; the registry and the rest answer ERROR_CALL_NOT_IMPLEMENTED */
+    else if (nm && !strncasecmp(nm, "kernel32.dll!", 13) && (strcasestr(nm, "Package") || strcasestr(nm, "ApplicationUserModelId"))) ans = 15700;
+    else if (nm && !strncasecmp(nm, "advapi32.dll!Reg", 16)) ans = 120;
     else if (nm) {   /* calls that return an HRESULT: 0 is S_OK, and the object they were to make was used (WinMerge
                         called through the accessibility object CreateStdAccessibleObject never made) */
         static const char *hr[] = { "oleacc.dll!", "propsys.dll!", "ole32.dll!StringFromCLSID", "ole32.dll!OleRun",
             "ole32.dll!CreateStreamOnHGlobal", "ole32.dll!CoRevokeClassObject", "ole32.dll!OleTranslateAccelerator",
             "shell32.dll!SHGetDesktopFolder", "shell32.dll!SHCreateShellItem", "shell32.dll!SHGetPropertyStoreFromParsingName",
-            "shell32.dll!SHCreateItemFromParsingName", "shell32.dll!SHGetKnownFolderItem", "oleaut32.dll!CreateErrorInfo", 0 };
+            "shell32.dll!SHCreateItemFromParsingName", "shell32.dll!SHGetKnownFolderItem", "oleaut32.dll!CreateErrorInfo",
+            /* Direct2D and DirectComposition, not in DAISY: with S_OK a JUCE 8 plug-in (Airwindows Consolidated) took the
+               factory it was never given and its editor drew nothing; a failure sends it to its software renderer */
+            "d2d1.dll!", "dcomp.dll!", 0 };
         for (int k = 0; hr[k]; k++) { size_t l = strlen(hr[k]); if (!strncasecmp(nm, hr[k], l) && (hr[k][l - 1] == '!' || !nm[l])) { ans = 0x80004001u; break; } }   /* E_NOTIMPL */
     }
+    return ans;
+}
+uint64_t w64_missing(uint32_t i) {
+    static uint8_t seen[1 << 16];
+    const char *nm = i < 4096 ? g_miss[i] : 0; uint64_t ans = miss_answer(nm);
     if (i < sizeof seen) { if (seen[i]) return ans; seen[i] = 1; }
     fprintf(stderr, "w64: MISSING %s called (answered %#llx, the program goes on)\n", g_miss[i], (unsigned long long)ans); fflush(stderr);
+    if (getenv("W64_STRICT")) _exit(70);
+    return ans;
+}
+/* A .NET program's P/Invoke DAISY has no function for: daisynet points it here with its "dll!name", so it answers
+   like a native program's missing call (an error the program can handle) instead of DllNotFoundException. */
+uint64_t w64_missing_named(const char *nm) {
+    static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER; static const char *said[1024]; static int nsaid;
+    uint64_t ans = miss_answer(nm); int fresh = 1;
+    pthread_mutex_lock(&lk);
+    for (int k = 0; k < nsaid; k++) if (said[k] == nm) { fresh = 0; break; }
+    if (fresh && nsaid < 1024) said[nsaid++] = nm;
+    pthread_mutex_unlock(&lk);
+    if (fresh) { fprintf(stderr, "w64: MISSING %s called (answered %#llx, the program goes on)\n", nm, (unsigned long long)ans); fflush(stderr); }
     if (getenv("W64_STRICT")) _exit(70);
     return ans;
 }
@@ -330,12 +377,21 @@ void *w64_module(const char *name) { void *h = w64_module_(name); for (int i = 0
 static void *w64_module_(const char *name) {
     for (const char *q = name; *q; q++) if (*q == '\\' || *q == '/') name = q + 1; char b[256]; snprintf(b, sizeof b, "%s%s", name, strchr(name, '.') ? "" : ".dll"); if (b[0] && b[strlen(b) - 1] == '.') b[strlen(b) - 1] = 0;
     { const char *q = standin(b); if (q) return (void *)q; }
+    /* Unity opens its Mono runtime by path (MonoBleedingEdge\EmbedRuntime\mono-2.0-bdwgc.dll; Mono\mono.dll before
+       2017.2) and takes every mono_* function with GetProcAddress. A Unity Mono build links the Mac build of the same
+       Mono fork, with its JIT compiled out, behind the bridge whose functions are registered as mono_bridge.dll
+       (docs/UNITY.md); the Windows runtime is never loaded. Without the bridge in the build nothing changes here. */
+    if (!strcasecmp(b, "mono-2.0-bdwgc.dll") || !strcasecmp(b, "mono-2.0-sgen.dll") || !strcasecmp(b, "mono.dll"))
+        if (find_native("mono_bridge.dll", "mono_jit_init_version")) return (void *)"mono_bridge.dll";
     static char *missd[64]; static int missn; for (int i = 0; i < missn && i < 64; i++) if (missd[i] && !strcasecmp(missd[i], b)) return 0; /* programs ask for the same absent library thousands of times */
     for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, b)) return (void *)g_mods[i]->base;
     { const w64_mod *d = load_deferred(b); if (d) return (void *)d->base; }
     unsigned long n; const w64_native *r = (void *)getsectiondata((void *)&_mh_execute_header, "__DATA", "w64nat", &n);
     for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcasecmp(r[i].dll, b)) return (void *)r[i].dll;
     if (!strcasecmp(b, "combase.dll")) return (void *)"combase.dll";   /* C++/WinRT opens it by name for RoGetActivationFactory (see find_native) */
+    /* RichEdit: its window classes (RichEdit20W, RICHEDIT50W) are DAISY's own controls, registered with the others; a
+       program, and .NET's RichTextBox, loads the DLL by name first and stops if that fails */
+    if (!strcasecmp(b, "msftedit.dll") || !strcasecmp(b, "riched20.dll") || !strcasecmp(b, "riched32.dll")) return (void *)"user32.dll";
     if (!strcasecmp(b, "security.dll")) return (void *)"secur32.dll"; if (!strcasecmp(b, "shfolder.dll")) return (void *)"shell32.dll";
     if (!strncasecmp(b, "api-ms-win-crt", 14) || !strcasecmp(b, "ucrtbase.dll")) return (void *)"msvcrt.dll";
     if (!strncasecmp(b, "api-ms-win-core", 15) || !strcasecmp(b, "ntdll.dll") || !strcasecmp(b, "kernelbase.dll")) return (void *)"KERNEL32.dll";
@@ -351,6 +407,7 @@ void *w64_proc(void *h, const char *fn) {
        through a null pointer. A program's import of it from the api set still binds. */
     if (!strncasecmp((const char *)h, "kernel32", 8) && (!strcmp(fn, "WaitOnAddress") || !strcmp(fn, "WakeByAddressAll") || !strcmp(fn, "WakeByAddressSingle"))) return 0;
     if (standin((const char *)h)) return (void *)standin_zero;
+    { extern int w64_plugin_mode; if (!w64_plugin_mode && !strcmp(fn, "wine_get_version")) return 0; }   /* natives.c */
     return find_native(h, fn);
 }
 const w64_mod *w64_mod_at(uint64_t a) { for (int i = 0; i < g_nmods; i++) if (a - g_mods[i]->base < g_mods[i]->size) return g_mods[i]; return 0; }
@@ -362,7 +419,7 @@ const w64_mod *w64_mod_at_safe(uint64_t a) {
     return 0; }
 int w64_argc; char **w64_argv; const w64_mod *w64_main;
 /* what a library may ask about the program while it loads */
-void w64_prepare(const w64_mod *m, int argc, char **argv) { if (w64_main) return; w64_argc = argc; w64_argv = argv; w64_main = m; static char a0[300]; const char *w64_exedir(void); snprintf(a0, sizeof a0, "%s\\%s", w64_exedir(), m->name); if (argc > 0) argv[0] = a0; *(uint64_t *)(w64_peb + 0x10) = m->base; if (getenv("W64_ROOT") && chdir(getenv("W64_ROOT"))) perror("W64_ROOT"); if (getenv("W64_SUB") && *getenv("W64_SUB") && chdir(getenv("W64_SUB"))) perror("W64_SUB"); }
+void w64_prepare(const w64_mod *m, int argc, char **argv) { if (w64_main) return; w64_argc = argc; w64_argv = argv; w64_main = m; static char a0[300]; const char *w64_exedir(void), *w64_mod_realcase(const char *); snprintf(a0, sizeof a0, "%s\\%s", w64_exedir(), w64_mod_realcase(m->name));   /* the name as it is on disk: programs build paths from argv[0] (Unity its <exe>_Data folder) */ if (argc > 0) argv[0] = a0; *(uint64_t *)(w64_peb + 0x10) = m->base; if (getenv("W64_ROOT") && chdir(getenv("W64_ROOT"))) perror("W64_ROOT"); if (getenv("W64_SUB") && *getenv("W64_SUB") && chdir(getenv("W64_SUB"))) perror("W64_SUB"); }
 int w64_run(const w64_mod *m, int argc, char **argv) { w64_prepare(m, argc, argv); if (w64_load(m)) return 1; return ((WINAPI64 int (*)(void))A64_FN((void *)(m->base + m->entry)))(); }
 void *w64_find_native(const char *dll, const char *fn) { return find_native(dll, fn); }   /* 0 when there is none (wglGetProcAddress) */
 void *w64_proc_or_missing(const char *dll, const char *name) { void *f = find_native(dll, name); if (f) return f; char *w; asprintf(&w, "%s!%s", dll, name); return missing_stub(w); }

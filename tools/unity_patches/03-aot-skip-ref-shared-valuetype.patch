@@ -1,0 +1,54 @@
+diff --git a/mono/mini/aot-compiler.c b/mono/mini/aot-compiler.c
+index 79e82616..76762df5 100644
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -8773,6 +8773,39 @@ add_gsharedvt_wrappers (MonoAotCompile *acfg, MonoMethodSignature *sig, gboolean
+  *   AOT compile a given method.
+  * This function might be called by multiple threads, so it must be thread-safe.
+  */
++/*
++ * TRUE for an instance shared over reference types (T_REF) of a method whose generic parameter, or whose class's,
++ * is constrained to value types: no call can reach it. Unity's IL post-processor writes bodies that are valid only
++ * for the constraint (UnsafeUtility.EnumEquals<T>: ldarg; conv.i8 on an enum T), and compiling them for an object
++ * reference builds IR with an unset source register that mono_local_cprop then writes through.
++ */
++static gboolean
++ref_shared_over_valuetype_param (MonoMethod *method)
++{
++	MonoMethodInflated *imethod;
++	MonoGenericContext *ctx;
++	MonoGenericContainer *gc;
++	int i;
++
++	if (!method->is_inflated)
++		return FALSE;
++	imethod = (MonoMethodInflated *)method;
++	ctx = &imethod->context;
++	if (ctx->method_inst && (gc = mono_method_get_generic_container (imethod->declaring))) {
++		for (i = 0; i < ctx->method_inst->type_argc && i < gc->type_argc; ++i)
++			if ((mono_generic_container_get_param_info (gc, i)->flags & GENERIC_PARAMETER_ATTRIBUTE_VALUE_TYPE_CONSTRAINT) &&
++				mini_type_is_reference (ctx->method_inst->type_argv [i]))
++				return TRUE;
++	}
++	if (ctx->class_inst && (gc = mono_class_try_get_generic_container (imethod->declaring->klass))) {
++		for (i = 0; i < ctx->class_inst->type_argc && i < gc->type_argc; ++i)
++			if ((mono_generic_container_get_param_info (gc, i)->flags & GENERIC_PARAMETER_ATTRIBUTE_VALUE_TYPE_CONSTRAINT) &&
++				mini_type_is_reference (ctx->class_inst->type_argv [i]))
++				return TRUE;
++	}
++	return FALSE;
++}
++
+ static void
+ compile_method (MonoAotCompile *acfg, MonoMethod *method)
+ {
+@@ -8799,6 +8832,9 @@ compile_method (MonoAotCompile *acfg, MonoMethod *method)
+ 		return;
+ 	}
+ 
++	if (ref_shared_over_valuetype_param (method))
++		return;
++
+ 	if (method->iflags & METHOD_IMPL_ATTRIBUTE_INTERNAL_CALL)
+ 		return;
+ 

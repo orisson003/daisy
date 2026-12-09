@@ -1,0 +1,12 @@
+diff --git a/mono/metadata/icall.c b/mono/metadata/icall.c
+index 3da267da..f6a8f1a7 100644
+--- a/mono/metadata/icall.c
++++ b/mono/metadata/icall.c
+@@ -9681,6 +9681,7 @@ mono_lookup_icall_symbol (MonoMethod *m)
+ typedef enum ICallSigType {
+ 	ICALL_SIG_TYPE_bool     = 0x00,
+ 	ICALL_SIG_TYPE_boolean  = ICALL_SIG_TYPE_bool,
++	ICALL_SIG_TYPE__Bool    = ICALL_SIG_TYPE_bool,   /* bool expands to _Bool through the nested macros with newer SDKs */
+ 	ICALL_SIG_TYPE_double   = 0x01,
+ 	ICALL_SIG_TYPE_float    = 0x02,
+ 	ICALL_SIG_TYPE_int      = 0x03,

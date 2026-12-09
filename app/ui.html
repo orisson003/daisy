@@ -18,6 +18,7 @@ button{font:inherit;cursor:pointer}.choose{margin-top:18px;border:0;border-radiu
 .bar{height:8px;border-radius:99px;background:#232a4b;overflow:hidden}.fill{height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#c7baff,#eeeaff);transition:width .4s ease}.prog.ok .fill{background:linear-gradient(90deg,#e7b84e,var(--gold))}
 .msg{display:none;text-align:center;margin-top:15px;font-size:12.5px;line-height:1.55;color:var(--muted)}.msg.err{color:#f3a7b8}.msg.ok{color:var(--text)}
 .logs{margin-top:30px;text-align:center;font-size:12px;color:var(--muted)}.logs>button{border:0;background:none;color:#b4b1d4;text-decoration:underline;font-size:12px;padding:4px}.logpanel{display:none;margin-top:12px;padding:16px;border:1px solid var(--line);border-radius:14px;background:#161c36;text-align:left;line-height:1.5}.logpanel textarea,.logpanel input{width:100%;margin-top:8px;padding:9px 11px;border-radius:9px;border:1px solid #3a4270;background:#0f1428;color:var(--text);font:inherit;font-size:12.5px;-webkit-user-select:text;user-select:text}.logpanel textarea{height:64px;resize:vertical}.logpanel .send{margin-top:12px;width:100%;border:0;border-radius:9px;padding:10px;background:#eeeaff;color:#19162d;font-weight:700;font-size:13px}.logpanel .send:disabled{opacity:.4;cursor:default}.logres{margin-top:10px;font-size:12.5px;color:var(--text);-webkit-user-select:text;user-select:text}.logres.err{color:#f3a7b8}
+.progs{display:none;margin-top:12px;padding:13px;border:1px solid var(--line);border-radius:12px;background:#1a203b}.progs.busy{pointer-events:none;opacity:.55}.progs .head{color:#b4b1d4;font-size:10px;letter-spacing:.22em;font-weight:700;margin:2px 4px 8px}.prow{display:flex;gap:10px;align-items:flex-start;padding:7px 6px;border-radius:8px;cursor:pointer}.prow:hover{background:#222a4b}.prow input{margin:3px 0 0;accent-color:#c7baff}.pn{font-size:13px;font-weight:650;overflow-wrap:anywhere}.pw{font-size:11px;color:var(--muted);margin-top:2px}.progs .choose{margin:10px 4px 2px;padding:8px 15px;font-size:12px}
 @media(max-width:480px){body{padding:44px 16px 24px}.top{margin-bottom:44px}.drop{min-height:200px}}
 </style>
 </head>
@@ -28,15 +29,17 @@ button{font:inherit;cursor:pointer}.choose{margin-top:18px;border:0;border-radiu
     <svg viewBox="0 0 40 40" fill="none"><g fill="#f5f0ff"><ellipse cx="20" cy="8.5" rx="4.1" ry="7"/><ellipse cx="20" cy="31.5" rx="4.1" ry="7"/><ellipse cx="8.5" cy="20" rx="7" ry="4.1"/><ellipse cx="31.5" cy="20" rx="7" ry="4.1"/><ellipse cx="11.9" cy="11.9" rx="4.1" ry="7" transform="rotate(-45 11.9 11.9)"/><ellipse cx="28.1" cy="11.9" rx="4.1" ry="7" transform="rotate(45 28.1 11.9)"/><ellipse cx="11.9" cy="28.1" rx="4.1" ry="7" transform="rotate(45 11.9 28.1)"/><ellipse cx="28.1" cy="28.1" rx="4.1" ry="7" transform="rotate(-45 28.1 28.1)"/></g><circle cx="20" cy="20" r="5.1" fill="#f2c65f"/></svg>
   </div><div class="brand">DAISY<small>WIN TO MAC</small></div>
 </header>
-<div class="kicker">WINDOWS <span aria-hidden="true">→</span> macOS</div>
+<div class="kicker">WINDOWS · LINUX · JAVA <span aria-hidden="true">→</span> macOS</div>
 <h1>Your games.<br>Native on Mac.</h1>
-<p class="intro">Convert Windows games and old 32-bit Mac games into macOS applications, locally on your machine.</p>
-<section class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a Windows game">
+<p class="intro">Convert Windows, Linux and Java programs and old 32-bit Mac apps into Mac applications, locally on your machine.</p>
+<section class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a program to convert">
   <div class="fileglyph" aria-hidden="true"><svg width="24" height="29" viewBox="0 0 24 28" fill="none"><path d="M4 1.5h10l6 6V25a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 25V1.5Z" stroke="currentColor" stroke-width="1.5"/><path d="M14 2v6h6M8 14h8M8 18h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></div>
-  <strong id="dropTitle">Drop your game here</strong><div class="hint" id="dropHint">A Windows game (.exe, folder, installer, archive) or an old 32-bit Mac app</div>
+  <strong id="dropTitle">Drop a program here</strong><div class="hint" id="dropHint">A Windows or Linux program (.exe, folder, installer, archive, package), a Java .jar, an audio plug-in, or an old 32-bit Mac app</div>
   <button class="choose" id="choose" type="button">Choose file</button>
 </section>
 <div class="file" id="fileRow"><div class="exe" id="kind">EXE</div><div style="min-width:0"><div class="filename" id="fileName"></div><div class="filesize" id="fileSize"></div></div><button class="remove" id="remove" aria-label="Remove">×</button></div>
+<div class="progs" id="progs"><div class="head">PROGRAM TO CONVERT</div><div id="progList"></div><button class="choose" id="exeChoose" type="button">Choose the program…</button></div>
+<label class="prow" id="fullRow"><input type="checkbox" id="fullAccess"><div><div class="pn">Full access</div><div class="pw">Off: the game runs in a sandbox with its own files and the files you choose. Turn on only for a program you trust that needs your other files.</div></div></label>
 <button class="convert" id="convert" disabled>Convert to Mac <span aria-hidden="true">→</span></button>
 <div class="prog" id="prog"><div class="row"><span id="stage">Preparing</span><span class="pct" id="pct">0%</span></div><div class="bar"><div class="fill" id="fill"></div></div></div>
 <div class="msg" id="msg"></div>
@@ -45,15 +48,19 @@ button{font:inherit;cursor:pointer}.choose{margin-top:18px;border:0;border-radiu
 </main>
 <script>
 (()=>{const $=id=>document.getElementById(id);const drop=$('drop'),row=$('fileRow'),convert=$('convert'),prog=$('prog'),msg=$('msg');
-let state='checking',picked=false,doneShown=false;   // checking | needtools | installing | ready | busy
+let state='checking',picked=false,doneShown=false,progs=[];   // checking | needtools | installing | ready | busy
 const post=c=>window.webkit.messageHandlers.daisy.postMessage(c);
 const label={needtools:'Install Apple developer tools',installing:'Waiting for Apple developer tools…',checking:'Convert to Mac →',ready:'Convert to Mac →',busy:'Converting…'};
 function say(t,cls){msg.className='msg'+(cls?' '+cls:'');msg.style.display=t?'block':'none';msg.textContent=t||''}
-function paint(){const busy=state==='busy';convert.textContent=label[state];convert.disabled=busy||state==='checking'||state==='installing'||(state==='ready'&&!picked);drop.classList.toggle('busy',busy);$('remove').disabled=busy}
-function clear(){if(state==='busy')return;picked=false;row.style.display='none';prog.style.display='none';say('');$('dropTitle').textContent='Drop your game here';$('dropHint').textContent='A Windows game (.exe, folder, installer, archive) or an old 32-bit Mac app';paint()}
+function paint(){const busy=state==='busy';convert.textContent=label[state];convert.disabled=busy||state==='checking'||state==='installing'||(state==='ready'&&!picked);drop.classList.toggle('busy',busy);$('progs').classList.toggle('busy',busy);$('remove').disabled=busy}
+// the game's programs, best first (DAISY's own pick first, so selecting it sends no override)
+function listProgs(list,sel){const box=$('progList');box.textContent='';list.forEach((c,i)=>{const l=document.createElement('label');l.className='prow';const r=document.createElement('input');r.type='radio';r.name='prog';r.checked=i===sel;r.onchange=()=>post({cmd:'exe',path:i?c.exe:''});const t=document.createElement('div'),n=document.createElement('div'),w=document.createElement('div');n.className='pn';n.textContent=c.exe;w.className='pw';w.textContent=c.why||'';t.append(n,w);l.append(r,t);box.appendChild(l)});$('progs').style.display='block'}
+function clear(){if(state==='busy')return;picked=false;progs=[];$('progs').style.display='none';row.style.display='none';prog.style.display='none';say('');$('dropTitle').textContent='Drop a program here';$('dropHint').textContent='A Windows or Linux program (.exe, folder, installer, archive, package), a Java .jar, an audio plug-in, or an old 32-bit Mac app';paint()}
 window.daisy={
  tools(ok){state=ok?'ready':(state==='installing'?'installing':'needtools');if(state==='needtools'){say('DAISY uses Apple’s free developer tools to build games. Install them once, then convert.');show(msg)}else if(ok&&!doneShown)say('');paint()},
- chosen(name,sz,kind){if(state==='busy')return;picked=true;doneShown=false;$('fileName').textContent=name;$('fileSize').textContent=sz;$('kind').textContent=kind;row.style.display='flex';prog.style.display='none';if(state==='ready')say('');$('dropTitle').textContent='Game selected';$('dropHint').textContent='Drop another to replace it';paint()},
+ chosen(name,sz,kind){if(state==='busy')return;picked=true;doneShown=false;$('fileName').textContent=name;$('fileSize').textContent=sz;$('kind').textContent=kind;row.style.display='flex';progs=[];$('progs').style.display='none';prog.style.display='none';if(state==='ready')say('');$('dropTitle').textContent='Program selected';$('dropHint').textContent='Drop another to replace it';paint()},
+ candidates(list,plausible){if(state==='busy'||!picked)return;progs=list||[];if(progs.length)listProgs(progs,0)},
+ exeChosen(rel){let i=progs.findIndex(c=>c.exe===rel);if(i<0){progs.push({exe:rel,why:'chosen by you'});i=progs.length-1}listProgs(progs,i)},
  stage(t){$('stage').textContent=t},
  progress(n){n=Math.max(0,Math.min(100,n|0));$('fill').style.width=n+'%';$('pct').textContent=n+'%'},
  logsDone(kind,text){const r=$('logRes');$('logSend').disabled=false;$('logSend').textContent='Send logs';if(kind==='sent'){r.className='logres';r.textContent='Sent. Your report ID is '+text+'. Post it in #daisy on the NullMoth Discord so we can find it.'}else if(kind==='saved'){r.className='logres err';r.textContent='Could not reach NullMoth, so the logs were saved instead: '+text+'. You can attach that file in #daisy.'}else{r.className='logres err';r.textContent=text}},
@@ -61,12 +68,12 @@ window.daisy={
 };
 const show=el=>requestAnimationFrame(()=>el.scrollIntoView({behavior:'smooth',block:'end'}));   // keep the bar and the result in view
 const pick=()=>{if(state!=='busy')post({cmd:'choose'})};
-$('choose').addEventListener('click',e=>{e.stopPropagation();pick()});drop.addEventListener('click',pick);drop.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pick()}});$('remove').addEventListener('click',clear);
+$('choose').addEventListener('click',e=>{e.stopPropagation();pick()});drop.addEventListener('click',pick);drop.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pick()}});$('remove').addEventListener('click',clear);$('exeChoose').addEventListener('click',()=>{if(state!=='busy')post({cmd:'chooseExe'})});
 ['dragenter','dragover'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('over')}));['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('over')}));
 document.addEventListener('dragleave',()=>drop.classList.remove('over'));
 convert.addEventListener('click',()=>{if(convert.disabled)return;
  if(state==='needtools'){state='installing';paint();say('Follow Apple’s installer window. DAISY continues when it finishes.');post({cmd:'tools'});return}
- state='busy';doneShown=false;paint();say('');prog.classList.remove('ok');prog.style.display='block';daisy.stage('Preparing');daisy.progress(0);show(prog);post({cmd:'convert'})});
+ state='busy';doneShown=false;paint();say('');prog.classList.remove('ok');prog.style.display='block';daisy.stage('Preparing');daisy.progress(0);show(prog);post({cmd:'convert',full:$('fullAccess').checked})});
 $('logsBtn').addEventListener('click',()=>{const p=$('logPanel');p.style.display=p.style.display==='block'?'none':'block';if(p.style.display==='block')show(p)});
 $('logSend').addEventListener('click',()=>{if(state==='busy'){$('logRes').className='logres err';$('logRes').textContent='Wait for the conversion to finish first.';return}$('logSend').disabled=true;$('logSend').textContent='Sending…';$('logRes').textContent='';post({cmd:'sendlogs',notes:$('logNotes').value,contact:$('logContact').value})});
 paint();post({cmd:'loaded'});

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 64-bit base test: build on the laptop, run on daisy-host, plus a control build with the gs rewrite switched off.
+# 64-bit base test: build on a development Mac, run on a build Mac (daisy-host), plus a control build with the gs rewrite switched off.
 cd "$(dirname "$0")/../.."; B=build/w64; mkdir -p $B; PY=".venv/bin/python -I"; W=/opt/homebrew/opt/llvm/bin
 $W/clang -target x86_64-pc-windows-msvc -O1 -fno-stack-protector -c tests/w64/probe.c -o $B/probe.obj || exit 1
 printf 'LIBRARY zlib1.dll\nEXPORTS\nzlibVersion\n' > $B/zlib1.def; $W/llvm-dlltool -m i386:x86-64 -d $B/zlib1.def -l $B/zlib1.lib || exit 1

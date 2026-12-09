@@ -1,0 +1,213 @@
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -4559,6 +4559,81 @@
+ 	if (acfg->aot_opts.profile_only && !g_hash_table_lookup (acfg->profile_methods, method))
+ 		return TRUE;
+ 	return FALSE;
++}
++
++/*
++ * Native-to-managed wrappers for static delegate targets that carry no [MonoPInvokeCallback] (see add_wrappers): only
++ * signatures whose every value crosses unconverted, or as a by-value bool, are taken. Strings, StringBuilder,
++ * SafeHandle, arrays, objects, delegates and generic instances need the marshaller's conversions in the
++ * native-to-managed direction, which it does not have for all of them (SafeHandle crashed it on mscorlib); those
++ * methods are skipped and named under print-skipped.
++ */
++static gboolean
++n2m_plain_type (MonoType *t, gboolean is_ret)
++{
++	switch (t->type) {
++	case MONO_TYPE_VOID:
++		return is_ret && !t->byref;
++	case MONO_TYPE_BOOLEAN:
++		return !t->byref;
++	case MONO_TYPE_I1: case MONO_TYPE_U1: case MONO_TYPE_I2: case MONO_TYPE_U2: case MONO_TYPE_I4: case MONO_TYPE_U4:
++	case MONO_TYPE_I8: case MONO_TYPE_U8: case MONO_TYPE_R4: case MONO_TYPE_R8: case MONO_TYPE_I: case MONO_TYPE_U:
++		return TRUE;
++	case MONO_TYPE_PTR: case MONO_TYPE_FNPTR:
++		return !t->byref;
++	case MONO_TYPE_VALUETYPE: {
++		MonoClass *k = t->data.klass;
++		if (m_class_is_enumtype (k))
++			return TRUE;
++		if (mono_class_is_ginst (k) || mono_class_is_gtd (k))
++			return FALSE;
++		mono_class_init_internal (k);
++		return !mono_class_has_failure (k) && m_class_is_blittable (k);
++	}
++	default:
++		return FALSE;
++	}
++}
++
++static gboolean
++n2m_plain_sig (MonoMethodSignature *sig)
++{
++	if (!sig || sig->generic_param_count || sig->call_convention == MONO_CALL_VARARG || !n2m_plain_type (sig->ret, TRUE))
++		return FALSE;
++	for (int k = 0; k < sig->param_count; ++k)
++		if (!n2m_plain_type (sig->params [k], FALSE))
++			return FALSE;
++	return TRUE;
++}
++
++/* the name of a call's target from its token alone (no class loading): a MethodDef or a MemberRef */
++static const char *
++n2m_token_name (MonoImage *image, guint32 token)
++{
++	guint32 idx = mono_metadata_token_index (token);
++	if (mono_metadata_token_table (token) == MONO_TABLE_METHOD && idx && idx <= image->tables [MONO_TABLE_METHOD].rows)
++		return mono_metadata_string_heap (image, mono_metadata_decode_row_col (&image->tables [MONO_TABLE_METHOD], idx - 1, MONO_METHOD_NAME));
++	if (mono_metadata_token_table (token) == MONO_TABLE_MEMBERREF && idx && idx <= image->tables [MONO_TABLE_MEMBERREF].rows)
++		return mono_metadata_string_heap (image, mono_metadata_decode_row_col (&image->tables [MONO_TABLE_MEMBERREF], idx - 1, MONO_MEMBERREF_NAME));
++	return NULL;
++}
++
++static gboolean
++n2m_has_ufp (MonoClass *klass)
++{
++	ERROR_DECL (error);
++	gboolean found = FALSE;
++	MonoCustomAttrInfo *cattr = mono_custom_attrs_from_class_checked (klass, error);
++	if (!is_ok (error)) {
++		mono_error_cleanup (error);
++		return FALSE;
++	}
++	if (cattr) {
++		for (int j = 0; j < cattr->num_attrs && !found; ++j)
++			found = cattr->attrs [j].ctor && !strcmp (m_class_get_name (cattr->attrs [j].ctor->klass), "UnmanagedFunctionPointerAttribute");
++		mono_custom_attrs_free (cattr);
++	}
++	return found;
+ }
+ 
+ static void
+@@ -5143,6 +5218,128 @@
+ 		}
+ 	}
+ 
++	/*
++	 * Native-to-managed wrappers for the static methods this image turns into delegates (ldftn M; newobj D::.ctor)
++	 * without [MonoPInvokeCallback]. A program written for a runtime with a code generator hands such delegates to
++	 * native code and never needed the attribute; with no code generator at run time the wrapper must already be here.
++	 * Taken only when the delegate type reaches native code from this image (a P/Invoke parameter, an
++	 * [UnmanagedFunctionPointer] type, or any type when the image calls Marshal.GetFunctionPointerForDelegate), when
++	 * the target is a non-generic static method of this image, and when both the target's and the delegate's
++	 * signatures pass n2m_plain_sig. Anything else stays as before: it fails at run time by name. A delegate over an
++	 * instance method needs a wrapper per target object, which only a code generator can make.
++	 */
++	{
++		GHashTable *pinvoke_delegates = g_hash_table_new (NULL, NULL);
++		GPtrArray *pairs = g_ptr_array_new ();
++		gboolean takes_ftnptr = FALSE;
++
++		for (i = 0; i < acfg->image->tables [MONO_TABLE_METHOD].rows; ++i) {
++			ERROR_DECL (error);
++			MonoMethod *method = mono_get_method_checked (acfg->image, MONO_TOKEN_METHOD_DEF | (i + 1), NULL, NULL, error);
++			if (!method) {
++				mono_error_cleanup (error);
++				continue;
++			}
++			if (method->flags & METHOD_ATTRIBUTE_PINVOKE_IMPL) {
++				MonoMethodSignature *psig = mono_method_signature_checked (method, error);
++				if (!psig) {
++					mono_error_cleanup (error);
++					continue;
++				}
++				for (int k = 0; k < psig->param_count; ++k)
++					if (psig->params [k]->type == MONO_TYPE_CLASS && m_class_is_delegate (psig->params [k]->data.klass))
++						g_hash_table_insert (pinvoke_delegates, psig->params [k]->data.klass, psig->params [k]->data.klass);
++				continue;
++			}
++			if ((method->flags & METHOD_ATTRIBUTE_ABSTRACT) || (method->iflags & (METHOD_IMPL_ATTRIBUTE_INTERNAL_CALL | METHOD_IMPL_ATTRIBUTE_RUNTIME)))
++				continue;
++			MonoMethodHeader *header = mono_method_get_header_checked (method, error);
++			if (!header) {
++				mono_error_cleanup (error);
++				continue;
++			}
++			const unsigned char *ip = header->code, *end = header->code + header->code_size;
++			guint32 ldftn_token = 0;
++			while (ip < end) {
++				MonoOpcodeEnum op = mono_opcode_value (&ip, end);
++				if (op == MonoOpcodeEnum_Invalid)
++					break;
++				ip++;
++				if ((op == MONO_CEE_CALL || op == MONO_CEE_LDFTN) && ip + 4 <= end && !takes_ftnptr) {
++					const char *callee = n2m_token_name (acfg->image, read32 (ip));
++					if (callee && !strcmp (callee, "GetFunctionPointerForDelegate"))
++						takes_ftnptr = TRUE;
++				}
++				if (op == MONO_CEE_NEWOBJ && ldftn_token && ip + 4 <= end) {
++					ERROR_DECL (error2);
++					MonoMethod *target = mono_get_method_checked (acfg->image, ldftn_token, NULL, NULL, error2);
++					MonoMethod *ctor = target ? mono_get_method_checked (acfg->image, read32 (ip), NULL, NULL, error2) : NULL;
++					MonoClass *dklass = ctor ? ctor->klass : NULL;
++					if (target && dklass && (target->flags & METHOD_ATTRIBUTE_STATIC) && !target->is_generic && !target->is_inflated &&
++						m_class_get_image (target->klass) == acfg->image && !mono_class_is_gtd (target->klass) &&
++						m_class_is_delegate (dklass) && !mono_class_is_ginst (dklass) && !mono_class_is_gtd (dklass) &&
++						dklass != mono_defaults.multicastdelegate_class && dklass != mono_defaults.delegate_class) {
++						g_ptr_array_add (pairs, target);
++						g_ptr_array_add (pairs, dklass);
++					}
++					mono_error_cleanup (error2);
++				}
++				ldftn_token = (op == MONO_CEE_LDFTN && ip + 4 <= end) ? read32 (ip) : 0;
++				switch (mono_opcodes [op].argument) {
++				case MonoInlineNone:
++					break;
++				case MonoShortInlineVar:
++				case MonoShortInlineI:
++				case MonoShortInlineBrTarget:
++					ip += 1;
++					break;
++				case MonoInlineVar:
++					ip += 2;
++					break;
++				case MonoInlineI8:
++				case MonoInlineR:
++					ip += 8;
++					break;
++				case MonoInlineSwitch:
++					if (ip + 4 > end)
++						ip = end;
++					else
++						ip += 4 + 4 * (gsize) read32 (ip);
++					break;
++				default:
++					ip += 4;
++					break;
++				}
++			}
++			mono_metadata_free_mh (header);
++		}
++
++		for (guint q = 0; q + 1 < pairs->len; q += 2) {
++			MonoMethod *target = (MonoMethod *) g_ptr_array_index (pairs, q);
++			MonoClass *dklass = (MonoClass *) g_ptr_array_index (pairs, q + 1);
++			if (!takes_ftnptr && !g_hash_table_lookup (pinvoke_delegates, dklass) && !n2m_has_ufp (dklass))
++				continue;   /* never handed to native code from this image */
++			ERROR_DECL (error);
++			MonoMethod *invoke = mono_get_delegate_invoke_internal (dklass);
++			MonoMethodSignature *tsig = mono_method_signature_checked (target, error);
++			if (!tsig)
++				mono_error_cleanup (error);
++			if (!invoke || !tsig || !n2m_plain_sig (tsig) || !n2m_plain_sig (mono_method_signature_internal (invoke))) {
++				if (acfg->aot_opts.print_skipped_methods)
++					printf ("Skip (native-to-managed wrapper, signature needs conversions): %s as %s\n", mono_method_get_full_name (target), m_class_get_name (dklass));
++				continue;
++			}
++			MonoMethod *wrapper = mono_marshal_get_managed_wrapper (target, dklass, 0, error);
++			if (wrapper && is_ok (error))
++				add_method (acfg, wrapper);
++			else if (acfg->aot_opts.print_skipped_methods)
++				printf ("Skip (native-to-managed wrapper): %s as %s: %s\n", mono_method_get_full_name (target), m_class_get_name (dklass), is_ok (error) ? "no wrapper" : mono_error_get_message (error));
++			mono_error_cleanup (error);
++		}
++		g_ptr_array_free (pairs, TRUE);
++		g_hash_table_destroy (pinvoke_delegates);
++	}
++
+ 	/* StructureToPtr/PtrToStructure wrappers */
+ 	for (i = 0; i < acfg->image->tables [MONO_TABLE_TYPEDEF].rows; ++i) {
+ 		ERROR_DECL (error);

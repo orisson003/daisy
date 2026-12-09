@@ -45,18 +45,26 @@ typedef struct cpu {
     uint32_t idf;                  /* EFLAGS ID (bit 21) as popf last wrote it: MinGW code flips it to prove cpuid
                                       exists (SDL2 saw no cpuid, so no SSE2 and no audio converters) */
     xmm_t yh[NXMM];                /* upper halves of the ymm registers (AVX); x[] holds the lower halves */
+    volatile uint32_t *poll;       /* nonzero: a collector asks this thread to stop at its next safepoint (32-bit
+                                      Windows programs: runtime/k32_core.c SuspendThread, a64_safepoint) */
 } cpu_t;
 
 enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
 
 extern uint8_t *pe2_mem;
 void a64_go(cpu_t *c);                                   /* dispatch to c->eip */
+void a64_safepoint(cpu_t *c);                            /* registers stored: park while a stop is asked */
 void a64_unimpl(cpu_t *c, greg_t addr, const char *what) __attribute__((noreturn));
 void a64_trap(cpu_t *c, greg_t addr, int kind) __attribute__((noreturn));
 #ifdef GUEST64
 /* the block map of a lifted 64-bit module: guest addresses are full 64-bit (the image's own base) */
 typedef struct { uint64_t orig; void (*fn)(cpu_t *); } a64_entry64;
-typedef struct { uint64_t base; uint32_t count, novex; const a64_entry64 *map; } a64_mod64;   /* novex: a VEX instruction was not lifted */
+/* a function's argument kinds as the lifter read them (lift_a64.py arg_kinds), for entries from native code (w64/a64entry.h):
+   bits 0-7 = argument k is floating point, bits 8-15 = argument k's kind was seen. Only functions with a floating point
+   argument are listed, sorted by address */
+typedef struct { uint64_t orig; uint32_t kinds; } a64_sig64;
+typedef struct { uint64_t base; uint32_t count, novex; const a64_entry64 *map;   /* novex: a VEX instruction was not lifted */
+                 uint32_t nsig; const a64_sig64 *sig; } a64_mod64;
 #endif
 void a64_cpuid(cpu_t *c);
 uint64_t a64_rdtsc(void);
@@ -82,6 +90,34 @@ static inline void STF(uint8_t *M, greg_t a, float v)  { memcpy(MEM(a), &v, 4); 
 static inline void STD_(uint8_t *M, greg_t a, double v) { memcpy(MEM(a), &v, 8); }
 static inline void LDX(uint8_t *M, greg_t a, xmm_t *x) { memcpy(x, MEM(a), 16); }
 static inline void STX(uint8_t *M, greg_t a, const xmm_t *x) { memcpy(MEM(a), x, 16); }
+
+/* Ordered forms (lift_a64.py DAISY_A64_ORDER, docs/ARM64.md 2): x86 is TSO, arm64 is not. Every load acquires and every
+   store releases, which on arm64 is exactly TSO: a later access never passes an earlier load, a store never passes an
+   earlier access, and a load may still pass an earlier store (the store buffer x86 has too). The acquire is RCpc
+   (__ATOMIC_ACQUIRE compiles to ldapr on Apple silicon, ldar where the CPU lacks it); the release is stlr. They also stop
+   the compiler from keeping a guest value in a register across a loop (a spin on a flag). ldapr/stlr need a naturally
+   aligned address (an unaligned one faults across 16 bytes, and without LSE2 anywhere): such an access, and anything
+   wider than 8 bytes, is a plain access with a fence on the side that keeps the order (dmb ishld after a load, dmb ish
+   before a store). x86 gives a misaligned or 16-byte access no single-copy atomicity either, only the order. */
+#define A64_MIS(p, n) __builtin_expect((uintptr_t)(p) & ((n) - 1), 0)
+#define A64_LDO(name, T, n) static inline T name(uint8_t *M, greg_t a) { uint8_t *p = MEM(a); T v; \
+    if (A64_MIS(p, n)) { memcpy(&v, p, n); __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; } \
+    return __atomic_load_n((T *)p, __ATOMIC_ACQUIRE); }
+#define A64_STO(name, T, n) static inline void name(uint8_t *M, greg_t a, T v) { uint8_t *p = MEM(a); \
+    if (A64_MIS(p, n)) { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy(p, &v, n); return; } \
+    __atomic_store_n((T *)p, v, __ATOMIC_RELEASE); }
+static inline uint8_t LD8o(uint8_t *M, greg_t a) { return __atomic_load_n(MEM(a), __ATOMIC_ACQUIRE); }
+static inline void ST8o(uint8_t *M, greg_t a, uint8_t v) { __atomic_store_n(MEM(a), v, __ATOMIC_RELEASE); }
+A64_LDO(LD16o, uint16_t, 2) A64_LDO(LD32o, uint32_t, 4) A64_LDO(LD64o, uint64_t, 8)
+A64_STO(ST16o, uint16_t, 2) A64_STO(ST32o, uint32_t, 4) A64_STO(ST64o, uint64_t, 8)
+static inline float  LDFo(uint8_t *M, greg_t a) { uint32_t u = LD32o(M, a); float v; memcpy(&v, &u, 4); return v; }
+static inline double LDDo(uint8_t *M, greg_t a) { uint64_t u = LD64o(M, a); double v; memcpy(&v, &u, 8); return v; }
+static inline void STFo(uint8_t *M, greg_t a, float v)   { uint32_t u; memcpy(&u, &v, 4); ST32o(M, a, u); }
+static inline void STD_o(uint8_t *M, greg_t a, double v) { uint64_t u; memcpy(&u, &v, 8); ST64o(M, a, u); }
+/* 16 bytes: two ordered 8-byte halves, low first (x86 orders the access as a whole against others, not its halves
+   against each other, so any order of the two is one x86 could show) */
+static inline void LDXo(uint8_t *M, greg_t a, xmm_t *x) { x->q[0] = LD64o(M, a); x->q[1] = LD64o(M, a + 8); }
+static inline void STXo(uint8_t *M, greg_t a, const xmm_t *x) { ST64o(M, a, x->q[0]); ST64o(M, a + 8, x->q[1]); }
 
 /* ---------------------------------------------------------------- lazy flags */
 enum { F_ADD, F_SUB, F_LOGIC, F_INC, F_DEC, F_SHL, F_SHR, F_SAR, F_ADC, F_SBB, F_MUL, F_RAW };
@@ -214,12 +250,18 @@ static inline double f80_load(const uint8_t *p) {
     uint64_t man; uint16_t se; memcpy(&man, p, 8); memcpy(&se, p + 8, 2);
     int e = se & 0x7fff; double s = se & 0x8000 ? -1.0 : 1.0;
     if (e == 0 && man == 0) return s * 0.0;
-    if (e == 0x7fff) return (man << 1) ? NAN : s * INFINITY;
+    if (e == 0x7fff) {
+        if (!(man << 1)) return s * INFINITY;
+        /* a NaN keeps its sign and the top 52 bits of its fraction (quiet bit included: fld m80 does not quiet a
+           signalling NaN); a signalling payload held only in the low 11 bits keeps a nonzero fraction */
+        uint64_t f = (man << 1) >> 12; if (!f) f = 1;
+        uint64_t u = (se & 0x8000 ? 0x8000000000000000ull : 0) | 0x7ff0000000000000ull | f; double r; memcpy(&r, &u, 8); return r;
+    }
     return s * ldexp((double)man, e - 16383 - 63);
 }
 static inline void f80_store(uint8_t *p, double v) {
     uint64_t man = 0; uint16_t se = signbit(v) ? 0x8000 : 0;
-    if (isnan(v)) { se |= 0x7fff; man = 0xc000000000000000ull; }
+    if (isnan(v)) { uint64_t u; memcpy(&u, &v, 8); se |= 0x7fff; man = 0x8000000000000000ull | (u & 0x000fffffffffffffull) << 11; }   /* sign and payload kept: the indefinite stays 0xffff c000... */
     else if (isinf(v)) { se |= 0x7fff; man = 0x8000000000000000ull; }
     else if (v != 0) { int e; double f = frexp(fabs(v), &e); man = (uint64_t)ldexp(f, 64); se |= (uint16_t)(e - 1 + 16383); }
     memcpy(p, &man, 8); memcpy(p + 8, &se, 2);
@@ -234,7 +276,11 @@ __attribute__((weak)) __thread char a64_ulock_me;
 static inline void a64_ulock(void) {
     uintptr_t me = (uintptr_t)&a64_ulock_me;
     while (__atomic_exchange_n(&a64_ulock_v, me, __ATOMIC_ACQUIRE))
+#if defined(__aarch64__)
         while (__atomic_load_n(&a64_ulock_v, __ATOMIC_RELAXED)) __builtin_arm_yield();
+#else   /* the same lifted C compiled for an Intel Mac (Linux programs on x86-64) */
+        while (__atomic_load_n(&a64_ulock_v, __ATOMIC_RELAXED)) __builtin_ia32_pause();
+#endif
 }
 static inline void a64_uunlock(void) { __atomic_store_n(&a64_ulock_v, 0, __ATOMIC_RELEASE); }
 /* a memory fault inside the plain operation leaves the lock held by this thread: the fault path drops it, or the
@@ -266,12 +312,38 @@ static inline float  sse_fixf(float r, float a, float b)    { return __builtin_e
 static inline float  fma_fixf(float r, float a, float b, float c) { return __builtin_expect(r != r, 0) ? (a != a ? sse_nanf(a, b) : sse_nanf(b, c)) : r; }
 static inline double fma_fixg(double r, double a, double b, double c) { return __builtin_expect(r != r, 0) ? (a != a ? sse_nan(a, b) : sse_nan(b, c)) : r; }
 static inline double sse_fix(double r, double a, double b)  { return __builtin_expect(r != r, 0) ? sse_nan(a, b) : r; }
+/* x87 NaN results (Intel SDM vol. 1 table 4-7; the same in Bochs' softfloat). The x87 does not take the first
+   operand's NaN as SSE does: a quiet NaN wins over a signalling one, and of two of the same kind the one with the larger
+   significand wins (the positive one when only the signs differ), quieted. An invalid operation with no NaN operand
+   gives the negative indefinite 0xfff8000000000000, where arm64 makes a positive default NaN. The rule is symmetric,
+   so callers need not care which operand is the destination. */
+static inline double x87_nan(double a, double b) {
+    uint64_t ua, ub, u; memcpy(&ua, &a, 8); memcpy(&ub, &b, 8);
+    if (a != a && b != b) {
+        uint64_t qa = ua >> 51 & 1, qb = ub >> 51 & 1, fa = ua & 0x000fffffffffffffull, fb = ub & 0x000fffffffffffffull;
+        u = qa != qb ? (qa ? ua : ub) : fa != fb ? (fa > fb ? ua : ub) : (ua < ub ? ua : ub);
+    } else if (a != a) u = ua;
+    else if (b != b) u = ub;
+    else u = 0xfff0000000000000ull;
+    u |= 0x0008000000000000ull; double r; memcpy(&r, &u, 8); return r;
+}
+static inline double x87_fix(double r, double a, double b) { return __builtin_expect(r != r, 0) ? x87_nan(a, b) : r; }
+/* fld m64 quiets a signalling NaN (the invalid exception, masked); a register copy and fld m80 do not */
+static inline double x87_ld64(double v) { return __builtin_expect(v != v, 0) ? x87_nan(v, 0.0) : v; }
+/* a 32-bit memory operand of x87 arithmetic, widened without quieting a signalling NaN: the C conversion would quiet
+   it, and x87_nan must still see it as signalling to prefer the other operand's quiet NaN */
+static inline double x87_m32(uint32_t u) {
+    if (__builtin_expect((u & 0x7f800000u) == 0x7f800000u && (u & 0x007fffffu), 0)) {
+        uint64_t d = (uint64_t)(u >> 31) << 63 | 0x7ff0000000000000ull | (uint64_t)(u & 0x007fffffu) << 29; double r; memcpy(&r, &d, 8); return r;
+    }
+    float f; memcpy(&f, &u, 4); return (double)f;
+}
 /* x87 fscale: ST(0) * 2^trunc(ST(1)). A NaN operand comes back quieted; 0 * 2^+inf and inf * 2^-inf are invalid; a
    scale past any exponent saturates (the conversion of a huge or NaN ST(1) to int was undefined, and gave 0 on arm64) */
 static inline double x87_scale(double x, double y) {
-    if (x != x || y != y) return sse_nan(x, y);
+    if (x != x || y != y) return x87_nan(x, y);
     if (isinf(y)) {
-        if (y > 0 ? x == 0 : isinf(x)) return sse_nan(0.0, 0.0);
+        if (y > 0 ? x == 0 : isinf(x)) return x87_nan(0.0, 0.0);
         return y > 0 ? copysign(INFINITY, x) : copysign(0.0, x);
     }
     double t = trunc(y); return ldexp(x, t > 100000 ? 100000 : t < -100000 ? -100000 : (int)t);
@@ -351,3 +423,75 @@ static inline float  sse_roundf(float x, int imm, uint32_t mx)  { int m = imm & 
     return m == 0 ? __builtin_roundevenf(x) : m == 1 ? floorf(x) : m == 2 ? ceilf(x) : truncf(x); }
 static inline double sse_roundd(double x, int imm, uint32_t mx) { int m = imm & 4 ? (int)(mx >> 13 & 3) : imm & 3;
     return m == 0 ? __builtin_roundeven(x) : m == 1 ? floor(x) : m == 2 ? ceil(x) : trunc(x); }
+
+/* ---------------------------------------------------------------- SSE4.2 string compares
+   pcmpestri, pcmpestrm, pcmpistri and pcmpistrm, from the Intel manual's definition (vol. 2B "PCMPESTRI" and section
+   4.1, "imm8 control byte"). a is the first operand (xmm1), b the second (xmm2/m128). imm8: bits 0-1 the elements
+   (unsigned bytes, unsigned words, signed bytes, signed words), bits 2-3 the aggregation (equal any, ranges, equal each,
+   equal ordered), bits 4-5 the polarity (+, -, masked +, masked -), bit 6 the most significant index instead of the
+   least (the i forms) or a byte/word mask instead of a bit mask (the m forms). The lifter passes imm8 as a constant, so
+   the compiler drops every branch that does not apply. */
+static inline int s42_n(int imm) { return imm & 1 ? 8 : 16; }
+static inline int s42_el(const xmm_t *x, int k, int imm) {
+    switch (imm & 3) { case 0: return x->b[k]; case 1: return x->w[k]; case 2: return x->sb[k]; default: return x->sw[k]; }
+}
+/* an implicit length: the index of the first zero element, else every element is valid */
+static inline int s42_ilen(const xmm_t *x, int imm) {
+    int n = s42_n(imm);
+    for (int k = 0; k < n; k++) if (!s42_el(x, k, imm)) return k;
+    return n;
+}
+/* an explicit length (eax/edx, or rax/rdx with REX.W): the absolute value, saturated to the element count. The
+   unsigned negation keeps INT_MIN defined (its absolute value saturates like any other large one) */
+static inline int s42_elen(int64_t v, int imm) {
+    uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v; int n = s42_n(imm);
+    return u > (uint64_t)n ? n : (int)u;
+}
+/* IntRes2, one bit per element of b; *fl gets the flags as the manual defines them: CF = IntRes2 is not 0, ZF = b
+   has an invalid element, SF = a has an invalid element, OF = IntRes2 bit 0, AF = PF = 0. An element past an
+   operand's length is invalid, and the manual's override table decides each comparison that involves one:
+     equal any, ranges: false if either element is invalid
+     equal each: true if both are invalid, false if one is
+     equal ordered: true if a's element is invalid (the needle ended), else false if b's is */
+static inline uint32_t s42_cmp(const xmm_t *a, const xmm_t *b, int la, int lb, int imm, uint32_t *fl) {
+    int n = s42_n(imm), agg = imm >> 2 & 3; uint32_t r = 0;
+    for (int j = 0; j < n; j++) {
+        int bit = 0;
+        if (agg == 0) {
+            if (j < lb) for (int i = 0; i < la; i++) if (s42_el(b, j, imm) == s42_el(a, i, imm)) { bit = 1; break; }
+        } else if (agg == 1) {
+            /* a holds pairs (low, high); a pair with an invalid bound matches nothing */
+            if (j < lb) { int v = s42_el(b, j, imm);
+                for (int i = 0; i + 1 < la; i += 2) if (s42_el(a, i, imm) <= v && v <= s42_el(a, i + 1, imm)) { bit = 1; break; } }
+        } else if (agg == 2) {
+            bit = j >= la && j >= lb ? 1 : j >= la || j >= lb ? 0 : s42_el(a, j, imm) == s42_el(b, j, imm);
+        } else {
+            /* a starts at b[j]: element i of a against element i + j of b, as far as b goes (a match that runs off
+               the end of b counts, which is how a substring search finds a candidate split across two loads) */
+            bit = 1;
+            for (int i = 0; i + j < n && i < la && bit; i++) bit = i + j < lb && s42_el(a, i, imm) == s42_el(b, i + j, imm);
+        }
+        r |= (uint32_t)bit << j;
+    }
+    uint32_t all = (1u << n) - 1;
+    switch (imm >> 4 & 3) {
+    case 1: r ^= all; break;                    /* negate every bit */
+    case 3: r ^= (1u << lb) - 1; break;         /* negate only the bits of b's valid elements (lb <= 16) */
+    default: break;
+    }
+    *fl = (r ? FL_CF : 0) | (lb < n ? FL_ZF : 0) | (la < n ? FL_SF : 0) | (r & 1 ? FL_OF : 0);
+    return r;
+}
+/* the i forms' ecx: the least (or, with imm bit 6, the most) significant set bit, or the element count when none is */
+static inline uint32_t s42_index(uint32_t r, int imm) {
+    if (!r) return (uint32_t)s42_n(imm);
+    return imm & 0x40 ? 31u - (uint32_t)__builtin_clz(r) : (uint32_t)__builtin_ctz(r);
+}
+/* the m forms' xmm0: IntRes2 zero-extended, or (imm bit 6) each bit widened to a whole byte or word */
+static inline xmm_t s42_mask(uint32_t r, int imm) {
+    xmm_t m; memset(&m, 0, sizeof m);
+    if (!(imm & 0x40)) { m.w[0] = (uint16_t)r; return m; }
+    if (imm & 1) { for (int k = 0; k < 8; k++) m.w[k] = r >> k & 1 ? 0xffffu : 0; }
+    else { for (int k = 0; k < 16; k++) m.b[k] = r >> k & 1 ? 0xffu : 0; }
+    return m;
+}

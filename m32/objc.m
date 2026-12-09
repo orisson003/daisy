@@ -592,7 +592,11 @@ static uint64_t msg_send(uint32_t *a, int stret, int super_) {
         return 0;
     }
     SEL sel = sel64(s32);
+#ifdef __aarch64__   /* arm64 has no _stret entry points: a large structure comes back through x8 from the plain ones */
+    IMP imp = class_getMethodImplementation(look, sel);
+#else
     IMP imp = stret ? class_getMethodImplementation_stret(look, sel) : class_getMethodImplementation(look, sel);
+#endif
     uint64_t pv;
     if (hget(&g_imps, (uint64_t)(uintptr_t)imp, &pv)) {             /* the program's own method: same arguments, called directly */
         pmeth *pm = (pmeth *)(uintptr_t)pv;
@@ -626,8 +630,12 @@ static uint64_t msg_send(uint32_t *a, int stret, int super_) {
         } else to64(t, (const uint8_t *)w, dst);
         av[i] = dst; w += words32(t);
     }
+#ifdef __aarch64__
+    void *fn = super_ ? (void *)objc_msgSendSuper : (void *)objc_msgSend;   /* libffi passes x8 for a large result */
+#else
     void *fn = super_ ? (g->ret->k == K_ST && g->ret->s64 > 16 ? (void *)objc_msgSendSuper_stret : (void *)objc_msgSendSuper)
                       : (g->ret->k == K_ST && g->ret->s64 > 16 ? (void *)objc_msgSend_stret : (void *)objc_msgSend);
+#endif
     uint8_t rv[64] = {0};
     if (g_trace) fprintf(stderr, "m32 objc: %c[%s %s]\n", class_isMetaClass(look) ? '+' : '-', class_getName(look), sel_getName(sel));
     @try {
@@ -947,6 +955,9 @@ uint32_t m32_objc_data(const char *name) {
     if (!strcmp(n, "NSApp")) { if (!g_nsapp) g_nsapp = lo_alloc(16, 1); return A32(g_nsapp); }
     void *p = dlsym(RTLD_DEFAULT, n);
     if (!p || !is_data_addr(p)) return 0;
+    /* the class of the image's constant CFStrings: class data, not an object (reading it as one trapped in
+       class_getSuperclass); the strings themselves are mapped by address (m32_objc_init) */
+    if (strstr(n, "ClassReference")) return A32(lo_alloc(64, 1));
     if (strstr(n, "CallBacks")) {           /* a table of CF callbacks: the CF natives recognise its address */
         uint32_t *v = lo_alloc(32, 1); v[7] = 0x6d333262; memcpy(v, &p, 8); return A32(v);
     }

@@ -1,0 +1,2 @@
+LIBB_1 { global: b_func; };
+LIBB_2 { global: *; } LIBB_1;

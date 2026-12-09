@@ -1,0 +1,18 @@
+diff --git a/mono/mini/method-to-ir.c b/mono/mini/method-to-ir.c
+index aec1dff7..30ab1075 100644
+--- a/mono/mini/method-to-ir.c
++++ b/mono/mini/method-to-ir.c
+@@ -8615,6 +8615,13 @@ calli_end:
+ 		case MONO_CEE_CONV_OVF_I8:
+ 		case MONO_CEE_CONV_OVF_U8:
+ 		case MONO_CEE_CONV_R_UN:
++			/*
++			 * A conversion of an object reference or a struct is not IL any instantiation can run: it reaches here only
++			 * for a shared instance of a body written for one constraint (Unity's UnsafeUtility.EnumEquals<T>, an enum T,
++			 * compiled for T_REF or T_GSHAREDVT). The unop would read no source register and later passes write through it.
++			 */
++			if (sp [-1]->type == STACK_OBJ || sp [-1]->type == STACK_VTYPE)
++				UNVERIFIED;
+ 			/* Special case this earlier so we have long constants in the IR */
+ 			if ((il_op == MONO_CEE_CONV_I8 || il_op == MONO_CEE_CONV_U8) && (sp [-1]->opcode == OP_ICONST)) {
+ 				int data = sp [-1]->inst_c0;

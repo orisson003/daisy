@@ -1,0 +1,202 @@
+--- a/mono/io-layer/io-portability.c
++++ b/mono/io-layer/io-portability.c
+@@ -30,6 +30,49 @@
+ #include <mono/io-layer/wapi_glob.h>
+ #include <mono/io-layer/io-portability.h>
+ #include <mono/utils/mono-io-portability.h>
++
++/* A converted Windows game's own engine hands the runtime Windows paths (Application.dataPath is "C:/daisy/<game>_Data").
++   Every path entry of this file goes through one conversion first: "C:\\daisy" (either slash, any case) becomes the
++   game's folder (W64_ROOT, as DAISY's Windows layer maps it), another drive "X:\\rest" becomes "/rest", a path with a
++   drive takes forward slashes, and "<cwd>/C:/..." (what Path.GetFullPath makes of a Windows path on the Mac) is the
++   Windows path after the working folder. Any other path is used exactly as it was. The original functions are
++   renamed here and called with the converted path; their own portability search stays as it was. */
++static gchar *
++daisy_host_path (const char *p)
++{
++	const char *root = g_getenv ("W64_ROOT");
++	char cwd [4096];
++	gchar *r, *q;
++	if (p && p [0] == '/' && getcwd (cwd, sizeof (cwd))) {
++		size_t n = strlen (cwd);
++		if (n > 1 && !strncmp (p, cwd, n) && p [n] == '/' && g_ascii_isalpha (p [n + 1]) && p [n + 2] == ':')
++			p = p + n + 1;
++	}
++	if (!p || !root || !g_ascii_isalpha (p [0]) || p [1] != ':' || (p [2] && p [2] != '\\' && p [2] != '/'))
++		return NULL;
++	if (!p [2])
++		r = g_strdup ("/");
++	else if (!g_ascii_strncasecmp (p + 3, "daisy", 5) && (!p [8] || p [8] == '\\' || p [8] == '/'))
++		r = g_strconcat (root, p + 8, NULL);
++	else
++		r = g_strconcat ("/", p + 3, NULL);
++	for (q = r; *q; q++)
++		if (*q == '\\')
++			*q = '/';
++	return r;
++}
++#define _wapi_open daisy_orig_open
++#define _wapi_access daisy_orig_access
++#define _wapi_chmod daisy_orig_chmod
++#define _wapi_utime daisy_orig_utime
++#define _wapi_unlink daisy_orig_unlink
++#define _wapi_rename daisy_orig_rename
++#define _wapi_stat daisy_orig_stat
++#define _wapi_lstat daisy_orig_lstat
++#define _wapi_mkdir daisy_orig_mkdir
++#define _wapi_rmdir daisy_orig_rmdir
++#define _wapi_chdir daisy_orig_chdir
++#define _wapi_g_dir_open daisy_orig_g_dir_open
+ #undef DEBUG
+ 
+ int _wapi_open (const char *pathname, int flags, mode_t mode)
+@@ -577,4 +620,149 @@
+ 	}
+ 
+ 	return result;
++}
++
++/* the entry points, converting first (see daisy_host_path) */
++#undef _wapi_open
++#undef _wapi_access
++#undef _wapi_chmod
++#undef _wapi_utime
++#undef _wapi_unlink
++#undef _wapi_rename
++#undef _wapi_stat
++#undef _wapi_lstat
++#undef _wapi_mkdir
++#undef _wapi_rmdir
++#undef _wapi_chdir
++#undef _wapi_g_dir_open
++
++int
++_wapi_open (const char *pathname, int flags, mode_t mode)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_open (h ? h : pathname, flags, mode);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_access (const char *pathname, int mode)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_access (h ? h : pathname, mode);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_chmod (const char *pathname, mode_t mode)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_chmod (h ? h : pathname, mode);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_utime (const char *pathname, const struct utimbuf *buf)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_utime (h ? h : pathname, buf);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
+ }
++
++int
++_wapi_unlink (const char *pathname)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_unlink (h ? h : pathname);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_stat (const char *pathname, struct stat *buf)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_stat (h ? h : pathname, buf);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_lstat (const char *pathname, struct stat *buf)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_lstat (h ? h : pathname, buf);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_mkdir (const char *pathname, mode_t mode)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_mkdir (h ? h : pathname, mode);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_rmdir (const char *pathname)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_rmdir (h ? h : pathname);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_chdir (const char *pathname)
++{
++	gchar *h = daisy_host_path (pathname);
++	int ret = daisy_orig_chdir (h ? h : pathname);
++	int e = errno;
++	g_free (h);
++	errno = e;
++	return ret;
++}
++
++int
++_wapi_rename (const char *oldpath, const char *newpath)
++{
++	gchar *o = daisy_host_path (oldpath), *n = daisy_host_path (newpath);
++	int ret = daisy_orig_rename (o ? o : oldpath, n ? n : newpath);
++	int e = errno;
++	g_free (o);
++	g_free (n);
++	errno = e;
++	return ret;
++}
++
++GDir *
++_wapi_g_dir_open (const gchar *path, guint flags, GError **error)
++{
++	gchar *h = daisy_host_path (path);
++	GDir *ret = daisy_orig_g_dir_open (h ? h : path, flags, error);
++	g_free (h);
++	return ret;
++}

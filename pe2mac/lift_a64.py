@@ -26,7 +26,7 @@ import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from pe2mac.rewrite import PE, Rewriter, Slim, flow_mn, JCC, LOOPS, UNSUPPORTED  # noqa: E402
+from pe2mac.rewrite import PE, Rewriter, JCC, LOOPS, UNSUPPORTED  # noqa: E402
 from pe2mac.rewrite import flow_mn as _flow_mn  # noqa: E402
 
 
@@ -77,6 +77,22 @@ class XV(Reg):
         self.reg = ('xv', c)   # equal only for the same C value: a zero idiom (pxor x, x) stays valid
 
 
+class ImmV:
+    """an immediate operand with another value (MMX pextrw/pinsrw: the word number & 3)"""
+    def __init__(self, op, imm): self._op, self.imm = op, imm
+    def __getattr__(self, k): return getattr(self._op, k)
+
+
+# 3DNow! (AMD, 1998-2010): a64_cpuid offers none and no Intel processor has it, so a program reaches it only past a
+# check that said yes elsewhere. Stopped by name (Unlifted '3DNow! <mnemonic>'), never lifted as something else.
+THREEDNOW = {'pavgusb', 'pf2id', 'pf2iw', 'pfacc', 'pfadd', 'pfcmpeq', 'pfcmpge', 'pfcmpgt', 'pfmax', 'pfmin', 'pfmul',
+             'pfnacc', 'pfpnacc', 'pfrcp', 'pfrcpit1', 'pfrcpit2', 'pfrsqit1', 'pfrsqrt', 'pfsub', 'pfsubr', 'pi2fd',
+             'pi2fw', 'pmulhrw', 'pswapd', 'pfrcpv', 'pfrsqrtv'}
+# MMX forms whose 128-bit twin, run on a temporary holding the 64 bits, gives the MMX result (Lifter.mmx)
+MMX_TWIN = {'pshufw': 'pshuflw', 'cvtps2pi': 'cvtps2dq', 'cvttps2pi': 'cvttps2dq', 'cvtpd2pi': 'cvtpd2dq',
+            'cvttpd2pi': 'cvttpd2dq', 'cvtpi2pd': 'cvtdq2pd'}
+
+
 class Imm:
     type = X.X86_OP_IMM
     def __init__(self, v):
@@ -106,6 +122,12 @@ class Lifter:
         self.top = None                  # the start of the block being written, when it loops to itself
         self.xloc = ()                   # the SSE registers the block being written keeps in locals
         self.nolock = False              # writing the plain version of a locked instruction (see insn)
+        # safepoints (a 32-bit Windows program, lift()): at every loop back-edge the block stores its registers into
+        # cpu_t and parks while a collector asks the thread to stop (c->poll; runtime/k32_core.c SuspendThread), so a
+        # stopped thread's registers are exact, never a block's entry state with newer values only in host registers.
+        # Every cycle of blocks has an edge to the same or a lower address (or goes through a64_go, which polls too)
+        self.safepoints = False
+        self.bstart = None
         self.W = bits // 8                               # stack slot and pointer size
         self.T = 'uint32_t' if bits == 32 else 'uint64_t'   # a register value
         self.A = self.T                                  # an address
@@ -144,6 +166,12 @@ class Lifter:
         # leaves it out (faults then stop the program, as before).
         self.precise = bits == 64 and os.environ.get('DAISY_A64_PRECISE', '1') != '0'
         # DAISY_A64_UNALIGNED=0: no misaligned fallback for locked instructions (only for checking that it is needed)
+        # memory order (docs/ARM64.md 2): DAISY_A64_ORDER=tso (the default) makes every guest load acquire and every
+        # store release, which is x86's order; nostack leaves accesses addressed only by the stack pointer plain (and
+        # push/pop/call/ret); none is the weak arm64 order of before (single-threaded programs, measuring the cost)
+        self.order = os.environ.get('DAISY_A64_ORDER', 'tso')
+        if self.order not in ORDER_POLICIES:
+            raise SystemExit(f'DAISY_A64_ORDER={self.order}: one of {", ".join(ORDER_POLICIES)}')
         self.unaligned = os.environ.get('DAISY_A64_UNALIGNED', '1') != '0'
         self.reg_index = {r: k for k, r in enumerate(self.gpr)}
         # register names used by the implicit-operand instructions
@@ -310,13 +338,18 @@ class Lifter:
     def gaddr(self, rva):
         return hx64(rva + self.pe.base) if self.bits == 64 else hx(rva + self.pe.base)
 
+    POLL = 'if (__builtin_expect(__atomic_load_n(c->poll, __ATOMIC_RELAXED), 0))'
+
     def goto(self, rva):
         if rva == self.top:
             # a branch back to the start of this block (a loop that is one block): the registers and flags stay in
             # locals; going round through cpu_t stored and reloaded all of them on every iteration
+            if self.safepoints:
+                return [f'{self.POLL} {{ {self.SYNC} c->eip = {self.gaddr(rva)}; a64_safepoint(c); {self.RELOAD} }}', 'goto a64top;']
             return ['goto a64top;']
         if rva in self.blocks:
-            return [self.SYNC, f'MUSTTAIL return {self.B(rva)}(c);']
+            sp = [f'{self.POLL} {{ c->eip = {self.gaddr(rva)}; a64_safepoint(c); }}'] if self.safepoints and self.bstart is not None and rva <= self.bstart else []
+            return [self.SYNC] + sp + [f'MUSTTAIL return {self.B(rva)}(c);']
         return [f'c->eip = {self.gaddr(rva)};', self.SYNC, 'MUSTTAIL return a64_go(c);']
 
     def go_ind(self, target):
@@ -343,6 +376,11 @@ class Lifter:
             return self.trap(rva, 0), True
         if self.bits == 32 and i.prefix[3] == 0x67:
             raise Unlifted('16-bit addressing')
+        if self.bits == 32:
+            # MMX and 3DNow! (32-bit programs: the Windows route and Linux i386 share this)
+            if m in THREEDNOW: raise Unlifted(f'3DNow! {m}')
+            if m in ('emms', 'femms'): return [], False   # the mm registers are kept apart from x87: nothing to free
+            if any(self.is_mm(op) for op in i.operands): return self.mmx(i, list(i.operands)), False
         W, SP, CX = self.W, self.SP, self.CX
         # control flow
         if m in JCC or m in ('jecxz', 'jrcxz') or m in LOOPS:
@@ -359,7 +397,8 @@ class Lifter:
         if m == 'jmp':
             if ops[0].type == X.X86_OP_IMM:
                 t = ops[0].imm - base
-                if t not in self.rw.insns:
+                # a tail call to an import stub (32-bit Mac code: "leave; jmp stub") is bound like a call to one
+                if t not in self.rw.insns and t not in self.rw.import_targets:
                     return self.trap(rva, 1), True
                 return self.goto(t), True
             if ops[0].type == X.X86_OP_MEM and ops[0].size in (6, 10):
@@ -400,6 +439,115 @@ class Lifter:
             out = [f'if (__builtin_expect(({self.A})({self.ea(mo)}) & {mo.size - 1}u, 0)) {{ a64_ulock();'] + plain + \
                   ['a64_uunlock(); } else {'] + out + ['}']
         return out, False
+
+    def is_mm(self, op):
+        return op.type == X.X86_OP_REG and self.rname(op).startswith('mm')
+
+    def mmx(self, i, o):
+        """MMX: the 64-bit integer SIMD 32-bit code uses (glibc's i386 string and memory functions; games and codecs of
+        the 1990s and 2000s). An mm register is c->mm[n] (kept apart from x87, as cpu_t says). A move is done here;
+        every other instruction is its 128-bit twin (the SSE2 instruction of the same name, or MMX_TWIN) on a temporary
+        xmm_t holding the 64 bits (lane operations give the same low half), with the layouts fixed up below: punpckh*
+        reads the high half of 64 bits (the data goes in q[1] and the result comes from q[1]); pack*, phadd* and
+        phsub* take the destination then the source; palignr, pshufb, pextrw/pinsrw as said there. pshufw is pshuflw
+        on the low half; the SSE conversions with an mm operand (cvtps2pi, cvtpi2pd, ...) are the dq forms' low half."""
+        m = i.mnemonic
+        mm = lambda op: f'c->mm[{self.rname(op)[2:]}]'
+        def v64(op):
+            if self.is_mm(op): return mm(op)
+            if op.type == X.X86_OP_MEM: return f'LD64(M, {self.ea(op)})'
+            return f'{self.xr(op)}.q[0]'                                  # movdq2q
+        if m in ('movq', 'movntq', 'movdq2q', 'movq2dq'):
+            d, s_ = o
+            if self.is_mm(d): return [f'{mm(d)} = {v64(s_)};']
+            if d.type == X.X86_OP_MEM: return [f'ST64(M, {self.ea(d)}, {mm(s_)});']
+            return [f'{{ xmm_t v = {{0}}; v.q[0] = {mm(s_)}; {self.xr(d)} = v; }}']   # movq2dq
+        if m == 'movd':
+            d, s_ = o
+            if self.is_mm(d): return [f'{mm(d)} = (uint32_t){self.rd(s_, 4)};']
+            return [self.wr(d, f'(uint32_t){mm(s_)}')]
+        if m == 'maskmovq':
+            # the bytes of the first whose mask byte (the second) has its top bit set, stored at ds:edi
+            return [f'{{ uint64_t v_ = {mm(o[0])}, k_ = {mm(o[1])}; for (int b_ = 0; b_ < 8; b_++) '
+                    f'if ((k_ >> (8 * b_ + 7)) & 1) ST8(M, {self.DI} + b_, (uint8_t)(v_ >> (8 * b_))); }}']
+        if m == 'cvtpi2ps':
+            # two int32 into the destination's low two floats; its high two stay (no 128-bit twin does that)
+            d = self.xr(o[0])
+            return [f'{{ uint64_t s_ = {v64(o[1])}; {d}.f[0] = (float)(int32_t)s_; {d}.f[1] = (float)(int32_t)(s_ >> 32); }}']
+        h = getattr(self, 'i_' + MMX_TWIN.get(m, m), None)
+        if h is None: raise Unlifted(f'{m}: MMX')
+        q = 1 if m.startswith('punpckh') else 0
+        pre, new = ['{ xmm_t mx0_ = {0}, mx1_ = {0};'], []
+        for k, op in enumerate(o):
+            if self.is_mm(op) or (op.type == X.X86_OP_MEM and op.size == 8):
+                pre.append(f'mx{k}_.q[{q}] = {v64(op)};'); new.append(XV(f'mx{k}_'))
+            elif op.type == X.X86_OP_MEM and op.size == 4 and k == 1:
+                # punpckl* mm, m32 reads 4 bytes: loaded as they are, never 16 (a read past them could fault)
+                pre.append(f'mx{k}_.d[{2 * q}] = LD32(M, {self.ea(op)});'); new.append(XV(f'mx{k}_'))
+            else: new.append(op)
+        if m.startswith('pack') or m.startswith(('phadd', 'phsub')):
+            # the 64-bit result is made from the destination, then the source: pack* saturates the destination's
+            # elements then the source's; phadd*/phsub* add or subtract the destination's pairs then the source's.
+            # With the source in the destination's high half, the 128-bit instruction's low half is exactly that
+            pre.append('mx0_.q[1] = mx1_.q[0];'); new[1] = XV('mx0_')
+        elif m == 'palignr':
+            # MMX palignr shifts the 16 bytes destination:source right; the 128-bit one shifts 32. With source:
+            # destination as the 128-bit source and a zero destination, the low 8 bytes are the MMX result (and
+            # zero past 16 bytes, as MMX gives)
+            pre.append('mx1_.q[1] = mx0_.q[0]; mx0_.q[0] = 0;')
+        elif m == 'pshufb':
+            # MMX pshufb picks from 8 bytes (index & 7, bit 7 zeroes); the 128-bit one from 16 (index & 15): bit 3
+            # of an index must not reach the zero high half
+            pre.append('mx1_.q[0] &= 0x8787878787878787ull;')
+        elif m in ('pextrw', 'pinsrw'):
+            # MMX takes the word number & 3 (the 128-bit form & 7, which would read or write the zero high half)
+            new[2] = ImmV(new[2], new[2].imm & 3)
+        body = h(i, new)
+        if body is None: raise Unlifted(f'{m}: MMX')
+        return pre + body + ([f'{mm(o[0])} = mx0_.q[{q}];'] if self.is_mm(o[0]) else []) + ['}']
+
+    # ---------- memory order ----------
+    def stack_only(self, i):
+        """every guest memory access of i is to the stack through the stack pointer: push/pop/call/ret/enter/leave, or
+        explicit operands based on esp/rsp alone (no index, no segment). rbp is not counted: frame-pointer omission
+        makes it a general register."""
+        m = i.mnemonic.split()[-1]
+        if m in IMPLICIT_MEM or m in STRING_OPS:
+            return False
+        sp = (X.X86_REG_ESP, X.X86_REG_RSP)
+        return all(op.mem.base in sp and not op.mem.index and not op.mem.segment
+                   for op in i.operands if op.type == X.X86_OP_MEM)
+
+    def ordered(self, i, lines, ends):
+        """the instruction's guest loads and stores in the order policy's form (the ordered helpers end in o, see
+        x86cpu.h). Accesses through a raw pointer (string fast paths, x87 80-bit, 32-byte vectors, gathers) get a
+        release fence before and an acquire fence after; locked instructions are already sequentially consistent."""
+        if self.order == 'none' or (self.order == 'nostack' and self.stack_only(i)):
+            return lines
+        out = []
+        for ln in lines:
+            for n in ORDER_HELPERS:
+                ln = ln.replace(f'{n}(M, ', f'{n}o(M, ')
+            out.append(ln)
+        if not ends and any('MEM(' in ln for ln in out) and not any('__atomic' in ln for ln in out):
+            out = ['__atomic_thread_fence(__ATOMIC_RELEASE);'] + out + ['__atomic_thread_fence(__ATOMIC_ACQUIRE);']
+        return out
+
+    @staticmethod
+    def kept(lines):
+        """precise mode: the instruction's guest loads in their kept form (KEEP_HELPERS, emitted into the generated
+        header). The C compiler drops a load whose value is never read, and the fault with it: a guard-page probe
+        (`mov (%rax), %eax` with eax dead, or `test %eax, (%rax)` whose flags are dead) then never faults, so a stack
+        growing into a guard page, or a program that faults on purpose to take its own SIGSEGV, runs on instead.
+        Ordered acquire loads are kept already, but their misaligned fallback is a plain memcpy, so they get the kept
+        form too. Accesses through a raw MEM() pointer (string fast paths, x87 80-bit, 32-byte vectors) are not
+        covered here."""
+        out = []
+        for ln in lines:
+            for n in KEEP_LOADS:
+                ln = ln.replace(f'{n}(M, ', f'{n}k(M, ').replace(f'{n}o(M, ', f'{n}ok(M, ')
+            out.append(ln)
+        return out
 
     # ---------- integer ----------
     def i_nop(self, i, o): return []
@@ -844,11 +992,14 @@ class Lifter:
 
 
     # ---------- x87 ----------
-    def fsrc(self, op):
-        """value of an x87 source operand as a double"""
+    def fsrc(self, op, arith=False):
+        """value of an x87 source operand as a double. arith: an arithmetic operand, whose signalling NaN must reach
+        x87_fix still signalling (the x87 prefers the other operand's quiet NaN); fld instead quiets one from m32/m64"""
         if op.type == X.X86_OP_REG:
             return f'ST({self.reg(op.reg)[3]})'
-        return {4: 'LDF(M, {a})', 8: 'LDD(M, {a})', 10: 'f80_load(MEM({a}))'}[op.size].format(a=self.ea(op))
+        if arith:
+            return {4: 'x87_m32(LD32(M, {a}))', 8: 'LDD(M, {a})', 10: 'f80_load(MEM({a}))'}[op.size].format(a=self.ea(op))
+        return {4: 'LDF(M, {a})', 8: 'x87_ld64(LDD(M, {a}))', 10: 'f80_load(MEM({a}))'}[op.size].format(a=self.ea(op))
 
     def isrc(self, op):
         return {2: '(double)(int16_t)LD16(M, {a})', 4: '(double)(int32_t)LD32(M, {a})', 8: '(double)(int64_t)LD64(M, {a})'}[op.size].format(a=self.ea(op))
@@ -898,7 +1049,7 @@ class Lifter:
         if not o:                                   # faddp with no operands = faddp st(1), st(0)
             dst, src = 'ST(1)', 'ST(0)'; pop = True
         elif o[0].type == X.X86_OP_MEM:
-            dst, src = 'ST(0)', self.isrc(o[0]) if integer else self.fsrc(o[0])
+            dst, src = 'ST(0)', self.isrc(o[0]) if integer else self.fsrc(o[0], True)
         elif len(o) == 2:
             dst, src = f'ST({self.reg(o[0].reg)[3]})', f'ST({self.reg(o[1].reg)[3]})'
         elif pop:
@@ -906,33 +1057,36 @@ class Lifter:
         else:
             dst, src = 'ST(0)', f'ST({self.reg(o[0].reg)[3]})'
         x, y = (src, dst) if rev else (dst, src)
-        e = f'x87_mul(c->fcw, {x}, {y})' if opn == '*' else f'x87_div(c->fcw, {x}, {y})' if opn == '/' else f'{x} {opn} {y}'
-        return [f'{{ double v = {e}; {dst} = v; }}'] + (['fpop(c);'] if pop else [])
+        e = 'x87_mul(c->fcw, a_, b_)' if opn == '*' else 'x87_div(c->fcw, a_, b_)' if opn == '/' else f'a_ {opn} b_'
+        # x87_fix: an invalid operation (0/0, inf - inf, 0 * inf) gives the negative indefinite, and of two NaN
+        # operands the x87's choice, not arm64's (the one difference the certifier found: fdivrp of 0 by 0)
+        return [f'{{ double a_ = {x}, b_ = {y}; double v = x87_fix({e}, a_, b_); {dst} = v; }}'] + (['fpop(c);'] if pop else [])
 
     def i_fchs(self, i, o): return ['ST(0) = -ST(0);']
     def i_fabs(self, i, o): return ['ST(0) = fabs(ST(0));']
-    def i_fsqrt(self, i, o): return ['ST(0) = sse_sqrt(ST(0));']   # x86's NaN for the root of a negative
-    def i_fsin(self, i, o): return ['ST(0) = sin(ST(0)); c->fsw &= ~0x400;']
-    def i_fcos(self, i, o): return ['ST(0) = cos(ST(0)); c->fsw &= ~0x400;']
-    def i_fsincos(self, i, o): return ['{ double v = ST(0); ST(0) = sin(v); fpush(c, cos(v)); c->fsw &= ~0x400; }']
-    def i_fptan(self, i, o): return ['ST(0) = tan(ST(0)); fpush(c, 1.0); c->fsw &= ~0x400;']
-    def i_fpatan(self, i, o): return ['{ double v = atan2(ST(1), ST(0)); fpop(c); ST(0) = v; }']
+    def i_fsqrt(self, i, o): return ['{ double v = ST(0); ST(0) = x87_fix(sqrt(v), v, 0.0); }']   # the root of a negative: the indefinite
+    # sin/cos/tan of an infinity is invalid: the negative indefinite, not libm's positive NaN; a NaN comes back quieted
+    def i_fsin(self, i, o): return ['{ double v = ST(0); ST(0) = x87_fix(sin(v), v, 0.0); c->fsw &= ~0x400; }']
+    def i_fcos(self, i, o): return ['{ double v = ST(0); ST(0) = x87_fix(cos(v), v, 0.0); c->fsw &= ~0x400; }']
+    def i_fsincos(self, i, o): return ['{ double v = ST(0); ST(0) = x87_fix(sin(v), v, 0.0); fpush(c, x87_fix(cos(v), v, 0.0)); c->fsw &= ~0x400; }']
+    def i_fptan(self, i, o): return ['{ double v = ST(0); ST(0) = x87_fix(tan(v), v, 0.0); fpush(c, 1.0); c->fsw &= ~0x400; }']
+    def i_fpatan(self, i, o): return ['{ double v = x87_fix(atan2(ST(1), ST(0)), ST(0), ST(1)); fpop(c); ST(0) = v; }']
     def i_frndint(self, i, o): return ['ST(0) = frnd(c, ST(0));']
     def i_fscale(self, i, o): return ['ST(0) = x87_scale(ST(0), ST(1));']
     # expm1 and log1p keep the precision near 0 that the x87 instructions exist for
-    def i_f2xm1(self, i, o): return ['ST(0) = sse_fix(expm1(ST(0) * M_LN2), ST(0), 0.0);']
-    def i_fyl2x(self, i, o): return ['{ double v = sse_fix(ST(1) * log2(ST(0)), ST(0), ST(1)); fpop(c); ST(0) = v; }']
-    def i_fyl2xp1(self, i, o): return ['{ double v = sse_fix(ST(1) * (log1p(ST(0)) / M_LN2), ST(0), ST(1)); fpop(c); ST(0) = v; }']
+    def i_f2xm1(self, i, o): return ['ST(0) = x87_fix(expm1(ST(0) * M_LN2), ST(0), 0.0);']
+    def i_fyl2x(self, i, o): return ['{ double v = x87_fix(ST(1) * log2(ST(0)), ST(0), ST(1)); fpop(c); ST(0) = v; }']
+    def i_fyl2xp1(self, i, o): return ['{ double v = x87_fix(ST(1) * (log1p(ST(0)) / M_LN2), ST(0), ST(1)); fpop(c); ST(0) = v; }']
     def i_fprem(self, i, o):
         return ['{ double x = ST(0), y = ST(1), p; if (fprem_partial(x, y, &p)) { ST(0) = p; c->fsw = (uint16_t)((c->fsw & ~0x4700u) | 0x400u); } else {',
-                'ST(0) = sse_fix(fmod(x, y), x, y); c->fsw = (uint16_t)((c->fsw & ~0x4700u) | fprem_cc(x, y, 0)); } }']
+                'ST(0) = x87_fix(fmod(x, y), x, y); c->fsw = (uint16_t)((c->fsw & ~0x4700u) | fprem_cc(x, y, 0)); } }']
     def i_fprem1(self, i, o):
         return ['{ double x = ST(0), y = ST(1), p; if (fprem_partial(x, y, &p)) { ST(0) = p; c->fsw = (uint16_t)((c->fsw & ~0x4700u) | 0x400u); } else {',
-                'ST(0) = sse_fix(remainder(x, y), x, y); c->fsw = (uint16_t)((c->fsw & ~0x4700u) | fprem_cc(x, y, 1)); } }']
+                'ST(0) = x87_fix(remainder(x, y), x, y); c->fsw = (uint16_t)((c->fsw & ~0x4700u) | fprem_cc(x, y, 1)); } }']
     def i_fxtract(self, i, o):
         # 0: exponent -inf, significand 0; an infinity: +inf and itself; a NaN: itself twice
         return ['{ double v = ST(0), ex, sg; if (v == 0) { ex = -INFINITY; sg = v; } else if (isinf(v)) { ex = INFINITY; sg = v; }',
-                'else if (v != v) { ex = sg = sse_fix(v, v, 0.0); } else { int e = 0; sg = frexp(v, &e) * 2.0; ex = (double)(e - 1); }',
+                'else if (v != v) { ex = sg = x87_fix(v, v, 0.0); } else { int e = 0; sg = frexp(v, &e) * 2.0; ex = (double)(e - 1); }',
                 'ST(0) = ex; fpush(c, sg); }']
 
     def fcompare(self, i, o, pops, integer=False):
@@ -1007,6 +1161,66 @@ class Lifter:
     def i_frstor(self, i, o):
         a = self.ea(o[0])
         return self.fenv(i, o, False) + [f'{{ {self.A} ea = {a} + 28; for (int k = 0; k < 8; k++) ST(k) = f80_load(MEM(ea + 10 * k)); }}']
+
+    # ---------- fxsave/fxrstor, xsave/xrstor: the whole x87 + SSE (+ AVX) state, as a lazy-binding resolver or a
+    # context switch saves it (glibc's _dl_runtime_resolve_fxsave/_xsave). The 512-byte legacy area: fcw, fsw, abridged
+    # tag (bit k: physical register k in use), fop and the instruction/data pointers (0), mxcsr and its mask, st(0)-st(7)
+    # as 80-bit values 16 bytes apart from offset 32, xmm0-15 from 160. xsave adds the header at 512 (XSTATE_BV) and the
+    # ymm upper halves at 576. An xmm register the block keeps in a local is read from it, and a restore writes both
+    # the local and cpu_t (capstone does not list these registers as operands).
+    def xstate_x87(self, ea, save):
+        if save:
+            return ['{ uint8_t tw = 0; for (int k = 0; k < 8; k++) tw |= (c->ftag[k] ? 0 : 1) << k;',
+                    f'ST16(M, {ea}, c->fcw); ST16(M, {ea} + 2, fsw_read(c)); ST8(M, {ea} + 4, tw); ST8(M, {ea} + 5, 0); ST16(M, {ea} + 6, 0);',
+                    f'ST64(M, {ea} + 8, 0); ST64(M, {ea} + 16, 0);',
+                    f'for (int k = 0; k < 8; k++) {{ memset(MEM({ea} + 32 + 16 * k), 0, 16); f80_store(MEM({ea} + 32 + 16 * k), ST(k)); }} }}']
+        return [f'{{ c->fcw = LD16(M, {ea}); uint16_t sw = LD16(M, {ea} + 2); c->fsw = sw & 0xc7ffu; c->top = (sw >> 11) & 7;',
+                f'uint8_t tw = LD8(M, {ea} + 4); for (int k = 0; k < 8; k++) c->ftag[k] = !((tw >> k) & 1);',
+                f'for (int k = 0; k < 8; k++) ST(k) = f80_load(MEM({ea} + 32 + 16 * k)); }}']
+
+    def xstate_sse(self, ea, save, mx=True):
+        n = 16 if self.bits == 64 else 8
+        out = []
+        if mx: out.append(f'ST32(M, {ea} + 24, c->mxcsr); ST32(M, {ea} + 28, 0xffbfu);' if save else f'c->mxcsr = LD32(M, {ea} + 24);')
+        for k in range(n):
+            loc = f'a64x{k}' if f'xmm{k}' in getattr(self, 'xloc', ()) else None
+            if save: out.append(f'STX(M, {ea} + {160 + 16 * k}, &{loc or f"c->x[{k}]"});')
+            else: out.append(f'LDX(M, {ea} + {160 + 16 * k}, &c->x[{k}]);' + (f' {loc} = c->x[{k}];' if loc else ''))
+        return out
+
+    def i_fxsave(self, i, o):
+        a = self.ea(o[0])
+        return [f'{{ {self.A} fxa = {a};'] + self.xstate_x87('fxa', True) + self.xstate_sse('fxa', True) + ['}']
+    i_fxsave64 = i_fxsave
+
+    def i_fxrstor(self, i, o):
+        a = self.ea(o[0])
+        return [f'{{ {self.A} fxa = {a};'] + self.xstate_x87('fxa', False) + self.xstate_sse('fxa', False) + ['}']
+    i_fxrstor64 = i_fxrstor
+
+    def xsave_mask(self):
+        # the components asked for (edx:eax), within those this CPU has: x87, SSE, AVX
+        return f'(({self.rd(Reg("eax", 4))} | ((uint64_t){self.rd(Reg("edx", 4))} << 32)) & 7u)'
+
+    def i_xsave(self, i, o):
+        a = self.ea(o[0]); n = 16 if self.bits == 64 else 8
+        return [f'{{ {self.A} fxa = {a}; uint64_t rfbm = {self.xsave_mask()};', 'if (rfbm & 1) {'] + self.xstate_x87('fxa', True) + \
+               ['}', 'if (rfbm & 6) { ST32(M, fxa + 24, c->mxcsr); ST32(M, fxa + 28, 0xffbfu); }', 'if (rfbm & 2) {'] + \
+               self.xstate_sse('fxa', True, mx=False) + \
+               ['}', f'if (rfbm & 4) for (int k = 0; k < {n}; k++) STX(M, fxa + 576 + 16 * k, &c->yh[k]);',
+                'ST64(M, fxa + 512, LD64(M, fxa + 512) | rfbm); }']
+    i_xsave64 = i_xsave
+
+    def i_xrstor(self, i, o):
+        a = self.ea(o[0]); n = 16 if self.bits == 64 else 8
+        init_sse = [f'c->x[{k}] = (xmm_t){{0}};' + (f' a64x{k} = c->x[{k}];' if f'xmm{k}' in getattr(self, 'xloc', ()) else '') for k in range(n)]
+        return [f'{{ {self.A} fxa = {a}; uint64_t rfbm = {self.xsave_mask()}, bv = LD64(M, fxa + 512);',
+                'if (rfbm & 1) { if (bv & 1) {'] + self.xstate_x87('fxa', False) + \
+               ['} else { c->fcw = 0x37f; c->fsw = 0; c->top = 0; memset(c->ftag, 1, 8); } }',
+                'if (rfbm & 6) c->mxcsr = LD32(M, fxa + 24);', 'if (rfbm & 2) { if (bv & 2) {'] + \
+               self.xstate_sse('fxa', False, mx=False) + ['} else {'] + init_sse + ['} }',
+                f'if (rfbm & 4) for (int k = 0; k < {n}; k++) {{ if (bv & 4) LDX(M, fxa + 576 + 16 * k, &c->yh[k]); else c->yh[k] = (xmm_t){{0}}; }} }}']
+    i_xrstor64 = i_xrstor
 
     # ---------- SSE ----------
     def xsrc(self, op, size=16):
@@ -1186,7 +1400,7 @@ class Lifter:
         return ['{'] + pre + [f'xmm_t d_; d_.q[0] = {d}.q[{k & 1}]; d_.q[1] = {s}.q[{(k >> 1) & 1}]; {d} = d_; }}']
     def i_pshufd(self, i, o):
         pre, s = self.xsrc(o[1]); d = self.xr(o[0]); k = o[2].imm
-        return ['{'] + pre + [f'xmm_t d_; ' + ' '.join(f'd_.d[{j}] = {s}.d[{(k >> (2 * j)) & 3}];' for j in range(4)) + f' {d} = d_; }}']
+        return ['{'] + pre + ['xmm_t d_; ' + ' '.join(f'd_.d[{j}] = {s}.d[{(k >> (2 * j)) & 3}];' for j in range(4)) + f' {d} = d_; }}']
     def i_pshuflw(self, i, o):
         pre, s = self.xsrc(o[1]); d = self.xr(o[0]); k = o[2].imm
         return ['{'] + pre + [f'xmm_t d_ = {s}; ' + ' '.join(f'd_.w[{j}] = {s}.w[{(k >> (2 * j)) & 3}];' for j in range(4)) + f' {d} = d_; }}']
@@ -1267,7 +1481,7 @@ class Lifter:
     def i_pextrw(self, i, o):
         return [self.wr(o[0], f'{self.xr(o[1])}.w[{o[2].imm & 7}]')]
 
-    # ---------- SSE3, SSSE3, SSE4.1 (and crc32/pcmpgtq of SSE4.2): the x86-64-v2 baseline Rosetta offers. Programs built
+    # ---------- SSE3, SSSE3, SSE4.1 and SSE4.2: the x86-64-v2 baseline Rosetta offers. Programs built
     # for it use these without asking cpuid (Chocolate Doom stopped at movddup), so a64_cpuid advertises what is here.
     def xn(self, k):
         """an SSE register named by number (an implicit operand: xmm0 of blendv)"""
@@ -1330,7 +1544,6 @@ class Lifter:
     def i_pcmpeqq(self, i, o): return self.xbin(o, ('q', 2), '{d} == {s} ? ~0ull : 0')
     def i_pcmpgtq(self, i, o): return self.xbin(o, ('sq', 2), '{d} > {s} ? -1ll : 0')
     def i_pmuldq(self, i, o): return self.xop(o, 16, 'd_.sq[0] = (int64_t){d}.sd[0] * {s}.sd[0]; d_.sq[1] = (int64_t){d}.sd[2] * {s}.sd[2];')
-    def i_packusdw(self, i, o): return self.pack(o, 'sd', 4, 'w', 'sat_u16')
     def pmov(self, o, sf, df, n):
         # the source is the low n lanes: 16 / size-ratio bytes from memory
         size = n * {'b': 1, 'sb': 1, 'w': 2, 'sw': 2, 'd': 4, 'sd': 4}[sf]
@@ -1406,6 +1619,33 @@ class Lifter:
     def i_crc32(self, i, o):
         n = o[1].size; fn = {1: 'b', 2: 'h', 4: 'w', 8: 'd'}[n]
         return [self.wr(o[0], f'__builtin_arm_crc32c{fn}((uint32_t){self.rd(o[0], 4)}, {self.rd(o[1], n)})')]
+    # SSE4.2 string compares: the comparison, the index, the mask and the flags are s42_* in runtime/arm64/x86cpu.h,
+    # written from the manual's definition. The Microsoft C runtime's string functions (strrchr, strstr) run them
+    # whenever cpuid offers SSE4.2, which it also takes AVX to mean.
+    def pcmpstr(self, i, o, explicit, index):
+        imm = o[2].imm & 0xff
+        pre, s = self.xsrc(o[1]); d = self.xr(o[0])
+        if explicit:
+            # the lengths are eax and edx, or rax and rdx with REX.W / VEX.W (a 32-bit length ignores the upper half)
+            w = 8 if self.bits == 64 and rex_w(i) else 4
+            ln = lambda r: f's42_elen((int64_t)({ST[w]}){self.rd(self.acc(w, r))}, {imm})'   # noqa: E731
+            la, lb = ln('a'), ln('d')
+        else:
+            la, lb = f's42_ilen(&{d}, {imm})', f's42_ilen(&{s}, {imm})'
+        body = [f'uint32_t f_, r_ = s42_cmp(&{d}, &{s}, {la}, {lb}, {imm}, &f_);']
+        if index:
+            body.append(self.wr(Reg('ecx', 4), f's42_index(r_, {imm})'))   # a 32-bit write: rcx's upper half is cleared
+        else:
+            # the mask goes to xmm0 whatever the operands are; the VEX form clears the rest of ymm0
+            body.append(f'{self.xn(0)} = s42_mask(r_, {imm});')
+            if opcode_byte(i) in (0xc4, 0xc5): body.append('c->yh[0] = (xmm_t){0};')
+        return ['{'] + pre + body + [self.raw('f_'), '}']
+    def i_pcmpistri(self, i, o): return self.pcmpstr(i, o, False, True)
+    def i_pcmpistrm(self, i, o): return self.pcmpstr(i, o, False, False)
+    def i_pcmpestri(self, i, o): return self.pcmpstr(i, o, True, True)
+    def i_pcmpestrm(self, i, o): return self.pcmpstr(i, o, True, False)
+    # some disassemblers spell the REX.W forms with a q
+    i_pcmpestriq, i_pcmpestrmq = i_pcmpestri, i_pcmpestrm
 
     # ---------- emission ----------
 
@@ -1426,7 +1666,7 @@ class Lifter:
         # each file declares only the blocks it names: one header declaring every block was re-read by every file
         # (ScummVM: 3.7 million blocks, a 256 MB header, 3 GB and most of the time per file, about 4 hours in all)
         with open(os.path.join(outdir, f'{prefix}.h'), 'w') as f:
-            f.write(gen + '#pragma once\n' + g64 + '#include "x86cpu.h"\n')
+            f.write(gen + '#pragma once\n' + g64 + '#include "x86cpu.h"\n' + (KEEP_HELPERS if self.precise else ''))
         def decls(names): return ''.join(f'__attribute__((visibility("hidden"))) void {n}(cpu_t *c);\n' for n in sorted(names))
         named = re.compile(r'\b' + re.escape(prefix) + r'_B[0-9a-f]+\b')
         files = []
@@ -1447,10 +1687,108 @@ class Lifter:
                 f.write(gen + f'#include "{prefix}.h"\n' + decls(self.B(r) for r in order) + 'static const a64_entry64 map[] = {\n')
                 for r in order:
                     f.write(f'    {{{r + pe.base:#x}ull, {self.B(r)}}},\n')
-                f.write(f'}};\nconst a64_mod64 {prefix}_mod = {{{pe.base:#x}ull, {len(order)}u, {int(self.vexmiss > 0)}u, map}};\n')
+                # the argument kinds of each function that takes floating point arguments (arg_kinds): a native caller
+                # puts those in d registers, and an entry from native code (w64/a64entry.h) needs their positions
+                sigs = self.callback_sigs()
+                f.write('};\nstatic const a64_sig64 sig[] = {\n' + ''.join(f'    {{{r + pe.base:#x}ull, {k:#x}u}},\n' for r, k in sigs) +
+                        '    {0, 0}\n')
+                f.write(f'}};\nconst a64_mod64 {prefix}_mod = {{{pe.base:#x}ull, {len(order)}u, {int(self.vexmiss > 0)}u, map, {len(sigs)}u, sig}};\n')
         files.append(os.path.join(outdir, f'{prefix}_map.c'))
         self.stats = dict(blocks=len(order), instructions=len(ins), shards=len(files) - 1)
         return files
+
+    # ---------- argument kinds (64-bit): what a native caller of a program function needs to know
+    def callback_sigs(self):
+        """[(rva, kinds)] for every entry that reads a floating point argument, sorted. DAISY_A64_SIGS=0 leaves the
+        table empty (every entry from native code then takes integers, as before)"""
+        if os.environ.get('DAISY_A64_SIGS', '1') == '0':
+            return []
+        out = []
+        for r in sorted(self.rw.entries):
+            if r in self.rw.insns:
+                fp, seen = self.arg_kinds(r)
+                if fp:
+                    out.append((r, fp | seen << 8))
+        return out
+
+    def arg_kinds(self, start, limit=24):
+        """(fp, seen): bit masks over the Windows argument positions 0-7 of the function at start, read from its first
+        instructions (straight-line code, through direct jmps such as an incremental-link thunk, up to the first other
+        branch). Position k < 4 is floating point when xmm<k> is read before it is written and its integer twin
+        (rcx, rdx, r8, r9) is not; seen when either is read. Positions 4-7 by the first access to their stack slot
+        ([rsp + 40 + 8 (k - 4)] at entry, followed through push and sub/add rsp): a load into an xmm register is
+        floating point, a load into a general register (or cvtsi2sd's integer source) is an integer. An argument the
+        start never reads is not seen and counts as an integer.
+        A guess from the callee's side, used only where the caller's type is not known: the fault path and
+        a64_cbm(p, A64_CB_SIG). The cases that fool it: a floating point argument the function never reads (the
+        following ones then shift), or an integer argument's xmm twin read for another reason; zero idioms and the
+        merging scalar writes (cvtsi2sd xmm1, eax keeps xmm1's upper half, which is not a use) are not counted."""
+        ins, base = self.rw.insns, self.pe.base
+        gst, xst = [0] * 4, [0] * 4          # 0 undecided, 1 read first, 2 written first
+        sst = [0] * 4                         # stack positions 4-7: 0 undecided, 1 integer, 2 floating point, 3 written
+        delta, stack = 0, True                # rsp below its value at entry, and whether that is still known
+        r, n = start, 0
+        while n < limit and r in ins:
+            i = ins[r]; n += 1
+            m = flow_mn(i.mnemonic)
+            try:
+                rd, wr = i.regs_access(); ops = list(i.operands)
+            except Exception:   # capstone cannot say: stop here, with what is known
+                break
+            dst = ops[0] if ops else None
+            dreg = dst.reg if dst is not None and dst.type == X.X86_OP_REG else None
+            src2 = ops[1:3] if m.startswith('v') and len(ops) == 3 else ops[:2]   # the two inputs of a zero idiom
+            zero = (m in ZERO_IDIOM and len(src2) == 2 and all(o.type == X.X86_OP_REG for o in src2) and src2[0].reg == src2[1].reg)
+            merge = (m in XMERGE and dreg is not None and not any(o.type == X.X86_OP_REG and o.reg == dreg for o in ops[1:]))
+            reads = set() if zero else {self.reg(x) for x in rd if not (merge and x == dreg)}
+            writes = {self.reg(x) for x in wr}
+            for nm in reads:
+                k = self.argpos(nm)
+                if k is None: continue
+                st = xst if k[0] == 'x' else gst
+                if not st[k[1]]: st[k[1]] = 1
+            for nm in writes:
+                k = self.argpos(nm)
+                if k is None: continue
+                st = xst if k[0] == 'x' else gst
+                if not st[k[1]]: st[k[1]] = 2
+            if stack:
+                for j, o in enumerate(ops):
+                    if o.type != X.X86_OP_MEM or not o.mem.base or self.reg(o.mem.base) != 'rsp' or o.mem.index: continue
+                    off = o.mem.disp - delta
+                    if off < 40 or off >= 72 or off % 8: continue
+                    p = (off - 40) // 8
+                    if sst[p]: continue
+                    if j == 0 and len(ops) > 1: sst[p] = 3                      # stored to first: not an argument read
+                    elif dreg is not None and self.reg(dreg)[:3] in ('xmm', 'ymm') and not m.startswith(('cvtsi2', 'vcvtsi2')):
+                        sst[p] = 2
+                    else:
+                        sst[p] = 1
+                if m == 'push': delta += 8
+                elif m in ('sub', 'add') and dreg is not None and self.reg(dreg) == 'rsp' and ops[1].type == X.X86_OP_IMM:
+                    delta += ops[1].imm if m == 'sub' else -ops[1].imm
+                elif 'rsp' in writes and m not in ('call',): stack = False
+            if m == 'jmp' and ops and ops[0].type == X.X86_OP_IMM and ops[0].imm - base in ins:
+                r = ops[0].imm - base; continue
+            if self.flow(i):
+                break
+            r += i.size
+        fp = seen = 0
+        for k in range(4):
+            if xst[k] == 1 and gst[k] != 1: fp |= 1 << k
+            if xst[k] == 1 or gst[k] == 1: seen |= 1 << k
+        for p in range(4):
+            if sst[p] == 2: fp |= 1 << (4 + p)
+            if sst[p] in (1, 2): seen |= 1 << (4 + p)
+        return fp, seen
+
+    def argpos(self, nm):
+        """('g', k) for the integer register of argument k (any width), ('x', k) for xmm<k>/ymm<k>, k < 4; else None"""
+        if nm in self.names and self.names[nm][0] in ('rcx', 'rdx', 'r8', 'r9'):
+            return ('g', ('rcx', 'rdx', 'r8', 'r9').index(self.names[nm][0]))
+        if nm[:3] in ('xmm', 'ymm') and nm[3:].isdigit() and int(nm[3:]) < 4:
+            return ('x', int(nm[3:]))
+        return None
 
     NO_ACCESS = ('lea', 'nop', 'prefetch', 'prefetchw', 'prefetcht0', 'prefetcht1', 'prefetcht2', 'prefetchnta')
 
@@ -1478,6 +1816,8 @@ class Lifter:
                 out.add(self.names[n][0])
             elif n[:3] in ('xmm', 'ymm'):
                 out.add('xmm' + n[3:])
+        if i.mnemonic in PCMPSTR:
+            out |= {'flags', self.CX} if 'stri' in i.mnemonic else {'flags', 'xmm0'}
         return out
 
     def xmm_regs(self, start):
@@ -1492,6 +1832,7 @@ class Lifter:
                 return None
             for x in rd: n = self.reg(x); used |= {'xmm' + n[3:]} if n[:3] in ('xmm', 'ymm') else set()
             for x in wr: n = self.reg(x); wrote |= {'xmm' + n[3:]} if n[:3] in ('xmm', 'ymm') else set()
+            if i.mnemonic in PCMPSTR and 'strm' in i.mnemonic: wrote.add('xmm0')
             if self.flow(i) or nxt in self.blocks or nxt not in ins: break
             r = nxt
         return used | wrote, wrote
@@ -1536,6 +1877,7 @@ class Lifter:
         rva = start
         dirty = set()
         self.top = start if self.loops_to(start) else None
+        self.bstart = start
         if self.top is not None:
             out.append('    a64top: __attribute__((unused));')
             if self.precise:
@@ -1556,13 +1898,16 @@ class Lifter:
             stop = [self.SYNC, f'a64_unimpl(c, {hx64(i.address)}, "{i.mnemonic} {i.op_str}");']
             try:
                 lines, ends = self.insn(rva, i)
+                lines = self.ordered(i, lines, ends)
+                if self.precise and self.faults(i):
+                    lines = self.kept(lines)
             except Unlifted as e:
                 self.unimpl[str(e)].append(i.address)
-                self.vexmiss += (opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED) or i.mnemonic in SSE42_STR
+                self.vexmiss += opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED
                 lines, ends = stop, True
             except (KeyError, IndexError, AttributeError, ValueError, TypeError) as e:
                 self.unimpl[f'{i.mnemonic}:{type(e).__name__}'].append(i.address)
-                self.vexmiss += (opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED) or i.mnemonic in SSE42_STR
+                self.vexmiss += opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED
                 lines, ends = stop, True
             out += ['    ' + ln for ln in lines]
             if ends:
@@ -2278,6 +2623,34 @@ FCMOV = {'fcmovb': 2, 'fcmove': 4, 'fcmovbe': 6, 'fcmovu': 10, 'fcmovnb': 3, 'fc
 # read-modify-write instructions whose locked form the lifter makes atomic (insn: the misaligned fallback)
 ATOMIC_RMW = {'add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg', 'not', 'bts', 'btr', 'btc', 'xadd',
               'xchg', 'cmpxchg', 'cmpxchg8b'}
+# memory order (Lifter.ordered): the policies, the guest access helpers that have an ordered form (name + "o"), and
+# instructions that touch memory capstone may not list as an operand
+ORDER_POLICIES = ('tso', 'nostack', 'none')
+# precise mode (Lifter.kept): the guest load helpers, and their kept forms ("k", "ok" for the ordered ones). The empty
+# asm takes the loaded value as an input, so the load must happen even when nothing else reads the value; unlike a
+# volatile access it leaves the load free to be scheduled and merged with others that are used. The vector form goes
+# through a 16-byte vector so the value stays in a SIMD register ("w" on arm64, "x" on Intel), not two general ones.
+KEEP_LOADS = ('LD8', 'LD16', 'LD32', 'LD64', 'LDF', 'LDD', 'LDX')
+KEEP_HELPERS = r'''
+/* precise mode: guest loads that are kept even when their value is never read (lift_a64.py Lifter.kept) */
+#if defined(__aarch64__)
+#define A64_KEEPV "w"
+#else
+#define A64_KEEPV "x"
+#endif
+typedef uint64_t a64_keepv __attribute__((vector_size(16)));
+#define A64_KEEPI(name, base, T) static inline T name(uint8_t *M, greg_t a) { T v = base(M, a); __asm__ volatile("" : : "r"(v)); return v; }
+#define A64_KEEPF(name, base, T) static inline T name(uint8_t *M, greg_t a) { T v = base(M, a); __asm__ volatile("" : : A64_KEEPV(v)); return v; }
+A64_KEEPI(LD8k, LD8, uint8_t) A64_KEEPI(LD16k, LD16, uint16_t) A64_KEEPI(LD32k, LD32, uint32_t) A64_KEEPI(LD64k, LD64, uint64_t)
+A64_KEEPI(LD8ok, LD8o, uint8_t) A64_KEEPI(LD16ok, LD16o, uint16_t) A64_KEEPI(LD32ok, LD32o, uint32_t) A64_KEEPI(LD64ok, LD64o, uint64_t)
+A64_KEEPF(LDFk, LDF, float) A64_KEEPF(LDDk, LDD, double) A64_KEEPF(LDFok, LDFo, float) A64_KEEPF(LDDok, LDDo, double)
+#define A64_KEEPX(name, base) static inline void name(uint8_t *M, greg_t a, xmm_t *x) { xmm_t t; a64_keepv v; base(M, a, &t); \
+    memcpy(&v, &t, 16); __asm__ volatile("" : : A64_KEEPV(v)); memcpy(x, &v, 16); }
+A64_KEEPX(LDXk, LDX) A64_KEEPX(LDXok, LDXo)
+'''
+ORDER_HELPERS = ('LD8', 'LD16', 'LD32', 'LD64', 'LDF', 'LDD', 'LDX', 'ST8', 'ST16', 'ST32', 'ST64', 'STF', 'STD_', 'STX')
+IMPLICIT_MEM = {'xlatb', 'maskmovq', 'maskmovdqu', 'vmaskmovdqu', 'cmpxchg8b', 'cmpxchg16b', 'xsave', 'xrstor', 'fxsave',
+                'fxrstor', 'fxsave64', 'fxrstor64'}
 X87_ARITH = {'fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr', 'fiadd', 'fisub', 'fisubr', 'fimul', 'fidiv', 'fidivr'}
 SSE_PRED = {'eq': 0, 'lt': 1, 'le': 2, 'unord': 3, 'neq': 4, 'nlt': 5, 'nle': 6, 'ord': 7}
 # the 32 VEX compare predicates as the disassembler spells them (bit 4 only makes the compare signalling)
@@ -2289,14 +2662,20 @@ NOT_NDS = {'pshufd', 'pshuflw', 'pshufhw', 'roundps', 'roundpd', 'pextrb', 'pext
 # immediates whose upper-half bits sit higher at 256 bits (one bit per element, or a second 3-bit field)
 IMM_HI = {'blendps': 4, 'blendpd': 2, 'shufpd': 2, 'mpsadbw': 3, 'pblendd': 4, 'permilpdi': 2}
 # VEX instructions of features a64_cpuid does not offer: a program never runs them, so leaving them unlifted does not
-# turn AVX off (AES, PCLMUL, F16C, GFNI, AVX-VNNI, AVX-IFMA, SSE4.2 strings)
+# turn AVX off (AES, PCLMUL, F16C, GFNI, AVX-VNNI, AVX-IFMA). The SSE4.2 string compares are lifted (pcmpstr), VEX
+# forms included, so they no longer turn AVX off: the Microsoft C runtime takes AVX to mean SSE4.2 as well.
 VEX_UNOFFERED = {'vaesenc', 'vaesenclast', 'vaesdec', 'vaesdeclast', 'vaesimc', 'vaeskeygenassist', 'vpclmulqdq', 'vcvtph2ps',
                  'vcvtps2ph', 'vgf2p8affineqb', 'vgf2p8affineinvqb', 'vgf2p8mulb', 'vpdpbusd', 'vpdpbusds', 'vpdpwssd', 'vpdpwssds',
-                 'vpmadd52luq', 'vpmadd52huq', 'vpcmpestri', 'vpcmpestrm', 'vpcmpistri', 'vpcmpistrm'}
-# SSE4.2 string compares are not lifted and cpuid leaves sse4.2 off, but a program's runtime takes AVX to mean sse4.2
-# too (the Microsoft C runtime's strrchr runs pcmpistri once AVX is offered: sqlite3 hung there), so one of these
-# left unlifted turns AVX off for the image like an unlifted VEX instruction
-SSE42_STR = {'pcmpestri', 'pcmpestrm', 'pcmpistri', 'pcmpistrm'}
+                 'vpmadd52luq', 'vpmadd52huq'}
+# same-register forms whose result does not depend on the register (arg_kinds: not a read of an argument)
+ZERO_IDIOM = {'xor', 'sub', 'sbb', 'pxor', 'xorps', 'xorpd', 'psubb', 'psubw', 'psubd', 'psubq', 'vpxor', 'vxorps', 'vxorpd',
+              'pcmpeqb', 'pcmpeqw', 'pcmpeqd', 'vpcmpeqb', 'vpcmpeqw', 'vpcmpeqd'}
+# scalar writes that keep the rest of their destination register: the old value is not a use of the argument there
+XMERGE = {'cvtsi2sd', 'cvtsi2ss', 'cvtss2sd', 'cvtsd2ss', 'sqrtss', 'sqrtsd', 'rcpss', 'rsqrtss', 'roundss', 'roundsd',
+          'movss', 'movsd', 'movlps', 'movhps', 'movlpd', 'movhpd', 'pinsrb', 'pinsrw', 'pinsrd', 'pinsrq', 'insertps'}
+# what the string compares write besides their operands: capstone may not list these, and the block's register
+# locals and precise fault state must count them as written
+PCMPSTR = {f'{v}pcmp{e}str{k}{q}' for v in ('', 'v') for e in 'ei' for k in 'im' for q in ('', 'q')}
 LEGACY_PREFIX = {0x66, 0x67, 0xf2, 0xf3, 0x2e, 0x36, 0x3e, 0x26, 0x64, 0x65, 0xf0}
 
 
@@ -2306,6 +2685,16 @@ def opcode_byte(i):
     while k < len(b) - 1 and b[k] in LEGACY_PREFIX:
         k += 1
     return b[k]
+
+
+def rex_w(i):
+    """REX.W or VEX.W of a 64-bit mode instruction (pcmpestri/pcmpestrm then read their lengths from rax and rdx)"""
+    b = bytes(i.bytes); k = 0
+    while k < len(b) - 1 and b[k] in LEGACY_PREFIX:
+        k += 1
+    if b[k] == 0xc4: return k + 2 < len(b) and bool(b[k + 2] & 0x80)
+    if b[k] == 0xc5: return False
+    return 0x40 <= b[k] <= 0x4f and bool(b[k] & 8)
 
 
 for _op, _f in (('vbroadcastss', 'd'), ('vbroadcastsd', 'q'), ('vpbroadcastb', 'b'), ('vpbroadcastw', 'w'), ('vpbroadcastd', 'd'), ('vpbroadcastq', 'q')):
@@ -2375,6 +2764,7 @@ def lift(path, prefix, outdir, base=None):
         rw = Rewriter(PE(path, base), prefix)
         rw.discover()
         lf = Lifter(rw, 32)
+        lf.safepoints = True             # runtime/arm64/glue.c and k32_core.c: the collector's stop
     files = lf.emit(prefix, outdir)
     return rw.pe, rw, lf, files
 

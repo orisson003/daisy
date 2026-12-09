@@ -2,6 +2,10 @@
 #include "w64.h"
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
+#include <TargetConditionals.h>
+#if !TARGET_OS_IOS
+#import <AppKit/AppKit.h>   /* the Dock tile (taskbar progress) */
+#endif
 #include <AudioToolbox/AudioToolbox.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -51,15 +55,33 @@ static H uint32_t c_rel(com *c) { int r = __sync_sub_and_fetch(&c->ref, 1); retu
 static H uint32_t c_qi(com *c, const uint32_t *i, void **o) { if (!o) return 0x80004003u; *o = c; c_add(c); return 0; }
 static com *mk(void **vt, size_t n) { com *c = calloc(1, n); c->vt = vt; c->ref = 1; return c; }
 #define UNK F(c_qi), F(c_add), F(c_rel)
-typedef struct { com c; com ren, clk, vol, svol; AudioQueueRef q; uint32_t al, rate, ch, frames, per; uint8_t *ring; uint32_t rd, fill; uint64_t played; void *ev; int run, shared_ev; pthread_mutex_t m; float v; int32_t mute; int held; uint8_t *tmp; int bits, silence; } acl;
+typedef struct { com c; com ren, clk, vol, svol; AudioQueueRef q; uint32_t al, rate, ch, frames, per; uint8_t *ring; uint32_t rd, fill; uint64_t played; void *ev; int run, shared_ev; pthread_mutex_t m; float v; int32_t mute; int held; uint8_t *tmp; int bits, silence; int cap; com capc; } acl;
 #define OF(p, f) ((acl *)((char *)(p) - __builtin_offsetof(acl, f)))
 static void wcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { acl *a = u; w64_thread_attach(); pthread_mutex_lock(&a->m); uint32_t want = a->per, got = a->run ? (a->fill < want ? a->fill : want) : 0; uint8_t *d = b->mAudioData;
     for (uint32_t k = 0; k < got;) { uint32_t n = got - k, e = a->frames - a->rd; if (n > e) n = e; memcpy(d + k * a->al, a->ring + a->rd * a->al, n * a->al); a->rd = (a->rd + n) % a->frames; k += n; }
     memset(d + got * a->al, a->bits == 8 ? 0x80 : 0, (want - got) * a->al); a->fill -= got; a->played += got; pthread_mutex_unlock(&a->m); b->mAudioDataByteSize = want * a->al; AudioQueueEnqueueBuffer(q, b, 0, NULL); if (a->run) sig(a->ev); }
+/* a filled capture buffer: its frames are appended to the ring; when the program has not read for a while the oldest
+   frames give way (Windows marks that as a glitch, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, on the next packet) */
+static void icb(void *u, AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *t, UInt32 np, const AudioStreamPacketDescription *pd) {
+    acl *a = u; w64_thread_attach(); uint32_t n = b->mAudioDataByteSize / a->al; const uint8_t *src = b->mAudioData;
+    pthread_mutex_lock(&a->m);
+    if (a->run && n) {
+        if (n > a->frames) { src += (n - a->frames) * a->al; n = a->frames; }
+        /* a packet the program holds (GetBuffer, no ReleaseBuffer yet) keeps its frames: ReleaseBuffer moves past them
+           by count, so the newest frames give way instead, or it would skip frames it never saw */
+        if (a->fill + n > a->frames && a->held) { n = a->frames - a->fill; a->silence = 1; }
+        else if (a->fill + n > a->frames) { uint32_t drop = a->fill + n - a->frames; a->rd = (a->rd + drop) % a->frames; a->fill -= drop; a->played += drop; a->silence = 1; }
+        uint32_t wr = (a->rd + a->fill) % a->frames;
+        for (uint32_t k = 0; k < n;) { uint32_t m = n - k, e = a->frames - wr; if (m > e) m = e; memcpy(a->ring + wr * a->al, src + k * a->al, m * a->al); wr = (wr + m) % a->frames; k += m; }
+        a->fill += n; }
+    pthread_mutex_unlock(&a->m); AudioQueueEnqueueBuffer(q, b, 0, NULL); if (a->run) sig(a->ev); }
 static H uint32_t ac_init(acl *a, uint32_t mode, uint32_t fl, int64_t dur, int64_t per, const uint8_t *w, void *g) { SND("ac_init");
     if (a->q) return 0x88890002u; uint16_t f[9] = {0}; memcpy(f, w, 16); uint32_t tag = f[0], rate; memcpy(&rate, w + 4, 4); if (tag == 0xfffe) tag = *(uint16_t *)(w + 24); if (tag != 1 && tag != 3) return 0x88890008u;
     a->ch = f[1]; a->rate = rate; a->al = f[6]; a->bits = f[7]; a->per = rate / 100; uint32_t n = (uint32_t)(dur * rate / 10000000); if (n < a->per * 3) n = a->per * 3; a->frames = n; a->ring = calloc(n, a->al); a->tmp = calloc(n, a->al);
     AudioStreamBasicDescription d = {rate, kAudioFormatLinearPCM, (tag == 3 ? kAudioFormatFlagIsFloat : a->bits > 8 ? kAudioFormatFlagIsSignedInteger : 0) | kAudioFormatFlagIsPacked, a->al, 1, a->al, a->ch, (uint32_t)a->bits, 0};
+    if (a->cap) {   /* capture: Core Audio fills queue buffers of one period; each lands in the ring the program reads */
+        if (AudioQueueNewInput(&d, icb, a, NULL, NULL, 0, &a->q)) return 0x88890008u; fprintf(stderr, "wasapi: sound in %u Hz, %u channels, %d bits\n", rate, a->ch, a->bits);
+        for (int i = 0; i < 3; i++) { AudioQueueBufferRef b; AudioQueueAllocateBuffer(a->q, a->per * a->al, &b); AudioQueueEnqueueBuffer(a->q, b, 0, NULL); } return 0; }
     if (AudioQueueNewOutput(&d, wcb, a, NULL, NULL, 0, &a->q)) return 0x88890008u; fprintf(stderr, "wasapi: sound out %u Hz, %u channels, %d bits\n", rate, a->ch, a->bits);
     for (int i = 0; i < 3; i++) { AudioQueueBufferRef b; AudioQueueAllocateBuffer(a->q, a->per * a->al, &b); memset(b->mAudioData, a->bits == 8 ? 0x80 : 0, b->mAudioDataByteSize = a->per * a->al); AudioQueueEnqueueBuffer(a->q, b, 0, NULL); } return 0; }
 static H uint32_t ac_size(acl *a, uint32_t *n) { SND("ac_size"); *n = a->frames; return a->q ? 0 : 0x88890001u; }
@@ -73,7 +95,7 @@ static H uint32_t ac_start(acl *a) { SND("ac_start"); if (!a->q) return 0x888900
 static H uint32_t ac_stop(acl *a) { SND("ac_stop"); if (a->q && a->run) AudioQueuePause(a->q); a->run = 0; return 0; }
 static H uint32_t ac_reset(acl *a) { SND("ac_reset"); pthread_mutex_lock(&a->m); a->fill = a->rd = 0; a->played = 0; pthread_mutex_unlock(&a->m); return 0; }
 static H uint32_t ac_ev(acl *a, void *e) { SND("ac_ev"); a->ev = e; return 0; }
-static H uint32_t ac_svc(acl *a, const uint32_t *i, void **o) { SND("ac_svc"); switch (i[0]) { case 0xf294acfc: *o = &a->ren; return 0; case 0xcd63314f: *o = &a->clk; return 0; case 0x87ce5498: *o = &a->svol; return 0; case 0x93014887: *o = &a->vol; return 0; } *o = 0; return 0x80004002u; }
+static H uint32_t ac_svc(acl *a, const uint32_t *i, void **o) { SND("ac_svc"); switch (i[0]) { case 0xf294acfc: if (a->cap) break; *o = &a->ren; return 0; case 0xc8adbd64: if (!a->cap) break; *o = &a->capc; return 0; case 0xcd63314f: *o = &a->clk; return 0; case 0x87ce5498: *o = &a->svol; return 0; case 0x93014887: *o = &a->vol; return 0; } *o = 0; return 0x80004002u; }
 static H uint32_t ac_offl(acl *a, uint32_t c, int *o) { SND("ac_offl"); *o = 0; return 0; }
 static H uint32_t ac_lim(acl *a, void *f, int e, int64_t *mn, int64_t *mx) { SND("ac_lim"); *mn = 100000; *mx = 20000000; return 0; }
 static H uint32_t ac_eng(acl *a, void *f, uint32_t *d, uint32_t *fu, uint32_t *mn, uint32_t *mx) { SND("ac_eng"); *d = *mn = *mx = 480; *fu = 1; return 0; }
@@ -94,28 +116,50 @@ static H uint32_t vs_set(com *c, uint32_t i, float v) { SND("vs_set"); OF(c, vol
 static H uint32_t vs_get(com *c, uint32_t i, float *v) { SND("vs_get"); *v = OF(c, vol)->v; return 0; }
 static H uint32_t vs_all(com *c, uint32_t n, const float *v) { SND("vs_all"); if (n) OF(c, vol)->v = v[0]; return 0; }
 static H uint32_t vs_gall(com *c, uint32_t n, float *v) { SND("vs_gall"); while (n--) v[n] = OF(c, vol)->v; return 0; }
+/* IAudioCaptureClient: one packet (up to one period) at a time, as Windows hands them out */
+static H uint32_t cc_get(com *c, uint8_t **d, uint32_t *n, uint32_t *fl, uint64_t *pos, uint64_t *qpc) { SND("cc_get"); acl *a = OF(c, capc);
+    pthread_mutex_lock(&a->m); uint32_t k = a->fill < a->per ? a->fill : a->per;
+    if (!k) { pthread_mutex_unlock(&a->m); *d = 0; *n = 0; if (fl) *fl = 0; return 0x08890001u; }   /* AUDCLNT_S_BUFFER_EMPTY */
+    for (uint32_t j = 0, r = a->rd; j < k;) { uint32_t m = k - j, e = a->frames - r; if (m > e) m = e; memcpy(a->tmp + j * a->al, a->ring + r * a->al, m * a->al); r = (r + m) % a->frames; j += m; }
+    if (fl) *fl = a->silence ? 1 : 0; a->silence = 0; if (pos) *pos = a->played; if (qpc) *qpc = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100;
+    a->held = k; pthread_mutex_unlock(&a->m); *d = a->tmp; *n = k; return 0; }
+static H uint32_t cc_rel(com *c, uint32_t n) { SND("cc_rel"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); if (n > a->fill) n = a->fill; a->rd = (a->rd + n) % a->frames; a->fill -= n; a->played += n; a->held = 0; pthread_mutex_unlock(&a->m); return 0; }
+static H uint32_t cc_next(com *c, uint32_t *n) { SND("cc_next"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); *n = a->fill < a->per ? a->fill : a->per; pthread_mutex_unlock(&a->m); return 0; }
+static void *cc_vt[] = {UNK, F(cc_get), F(cc_rel), F(cc_next)};
 static H uint32_t ac_rel(acl *a) { SND("ac_rel"); int r = __sync_sub_and_fetch(&a->c.ref, 1); if (!r) { a->run = 0; a->ev = 0; if (a->q) AudioQueueDispose(a->q, true); } return r; }
 static H uint32_t ac_qi(acl *a, const uint32_t *i, void **o) { SND("ac_qi"); if (i[0] != 0 && i[0] != 0x1cb9ad4c && i[0] != 0x726778cd && i[0] != 0x7ed4ee07) { *o = 0; return 0x80004002u; } *o = a; a->c.ref++; return 0; }
 static void *ac_vt[] = {F(ac_qi), F(c_add), F(ac_rel), F(ac_init), F(ac_size), F(ac_lat), F(ac_pad), F(ac_supp), F(ac_mix), F(ac_per), F(ac_start), F(ac_stop), F(ac_reset), F(ac_ev), F(ac_svc), F(ac_offl), F(s_ok), F(ac_lim), F(ac_eng), F(ac_cur), F(ac_ishared)},
     *ar_vt[] = {UNK, F(ar_get), F(ar_rel)}, *ck_vt[] = {UNK, F(ck_freq), F(ck_pos), F(ck_ch)}, *sv_vt[] = {UNK, F(sv_set), F(sv_get), F(sv_mute), F(sv_gmute)}, *vs_vt[] = {UNK, F(vs_n), F(vs_set), F(vs_get), F(vs_all), F(vs_gall)};
 static H uint32_t ps_n(com *c, uint32_t *n) { SND("ps_n"); *n = 1; return 0; }
-static H uint32_t ps_val(com *c, const uint32_t *k, uint8_t *v) { SND("ps_val"); if (getenv("W64_SND")) fprintf(stderr, "snd key %08x %u\n", k[0], k[4]); memset(v, 0, 24); if (k[0] == 0xa45c254e || k[0] == 0x026e516e) {   /* device names, incl. PKEY_DeviceInterface_FriendlyName (FFXIV reads it) */ static const char s[] = "Mac speakers"; uint16_t *t = cotask(64); int i = 0; do t[i] = s[i]; while (s[i++]); *(uint16_t *)v = 31; memcpy(v + 8, &t, 8); } else if (k[0] == 0x1da5d803) { static const char s[] = "{6d616373-706b-7200-8000-00aa00389b71}"; uint16_t *t = cotask(96); int i = 0; do t[i] = s[i]; while (s[i++]); *(uint16_t *)v = 31; memcpy(v + 8, &t, 8); } else if (k[0] == 0xf19f064d) { *(uint16_t *)v = 65; uint32_t n = 40; memcpy(v + 8, &n, 4); void *m = mixfmt(); memcpy(v + 16, &m, 8); } return 0; }
+static H uint32_t ps_val(com *c, const uint32_t *k, uint8_t *v) { SND("ps_val"); if (getenv("W64_SND")) fprintf(stderr, "snd key %08x %u\n", k[0], k[4]); memset(v, 0, 24); if (k[0] == 0xa45c254e || k[0] == 0x026e516e) {   /* device names, incl. PKEY_DeviceInterface_FriendlyName (FFXIV reads it) */ const char *s = c->a ? "Mac microphone" : "Mac speakers"; uint16_t *t = cotask(64); int i = 0; do t[i] = s[i]; while (s[i++]); *(uint16_t *)v = 31; memcpy(v + 8, &t, 8); } else if (k[0] == 0x1da5d803) { static const char s[] = "{6d616373-706b-7200-8000-00aa00389b71}"; uint16_t *t = cotask(96); int i = 0; do t[i] = s[i]; while (s[i++]); *(uint16_t *)v = 31; memcpy(v + 8, &t, 8); } else if (k[0] == 0xf19f064d) { *(uint16_t *)v = 65; uint32_t n = 40; memcpy(v + 8, &n, 4); void *m = mixfmt(); memcpy(v + 16, &m, 8); } return 0; }
 static void *ps_vt[] = {UNK, F(ps_n), F(s_notimpl), F(ps_val), F(s_ok), F(s_ok)};
-static H uint32_t dv_act(com *c, const uint32_t *i, uint32_t x, void *p, void **o) { SND("dv_act"); if (i[0] != 0x1cb9ad4c && i[0] != 0x726778cd && i[0] != 0x7ed4ee07) { *o = 0; return 0x80004002u; } acl *a = (acl *)mk(ac_vt, sizeof *a); a->v = 1; pthread_mutex_init(&a->m, 0); a->ren = (com){ar_vt, 1}; a->clk = (com){ck_vt, 1}; a->svol = (com){sv_vt, 1}; a->vol = (com){vs_vt, 1}; *o = a; return 0; }
-static H uint32_t dv_props(com *c, uint32_t m, void **o) { SND("dv_props"); *o = mk(ps_vt, sizeof(com)); return 0; }
-static H uint32_t dv_id(com *c, void **o) { SND("dv_id"); static const char s[] = "{0.0.0.00000000}.{mac}"; uint16_t *t = cotask(64); int i = 0; do t[i] = s[i]; while (s[i++]); *o = t; return 0; }
+static H uint32_t dv_act(com *c, const uint32_t *i, uint32_t x, void *p, void **o) { SND("dv_act"); if (i[0] != 0x1cb9ad4c && i[0] != 0x726778cd && i[0] != 0x7ed4ee07) { *o = 0; return 0x80004002u; } acl *a = (acl *)mk(ac_vt, sizeof *a); a->v = 1; pthread_mutex_init(&a->m, 0); a->ren = (com){ar_vt, 1}; a->clk = (com){ck_vt, 1}; a->svol = (com){sv_vt, 1}; a->vol = (com){vs_vt, 1}; a->capc = (com){cc_vt, 1}; a->cap = c->a != 0; *o = a; return 0; }
+static H uint32_t dv_props(com *c, uint32_t m, void **o) { SND("dv_props"); com *p = mk(ps_vt, sizeof(com)); p->a = c->a; *o = p; return 0; }
+static H uint32_t dv_id(com *c, void **o) { SND("dv_id"); const char *s = c->a ? "{0.0.1.00000000}.{mac-in}" : "{0.0.0.00000000}.{mac}"; uint16_t *t = cotask(64); int i = 0; do t[i] = s[i]; while (s[i++]); *o = t; return 0; }
 static H uint32_t dv_state(com *c, uint32_t *s) { SND("dv_state"); *s = 1; return 0; }
 static H uint32_t dv_flow(com *c, uint32_t *s) { SND("dv_flow"); *s = 0; return 0; }
 /* a device also answers as IMMEndpoint, whose only method sits where Activate is */
-static void *ep_vt[] = {UNK, F(dv_flow)}; static com g_ep = {ep_vt, 1};
-static H uint32_t dv_qi(com *c, const uint32_t *i, void **o) { SND("dv_qi"); if (i[0] == 0x1be09788) { *o = &g_ep; return 0; } *o = c; return 0; }
-static void *dv_vt[] = {F(dv_qi), F(c_add), F(c_rel), F(dv_act), F(dv_props), F(dv_id), F(dv_state)}; static com g_dv = {dv_vt, 1};
-static H uint32_t dc_n(com *c, uint32_t *n) { SND("dc_n"); *n = c->a ? 1 : 0; return 0; }
-static H uint32_t dc_it(com *c, uint32_t i, void **o) { SND("dc_it"); if (!c->a || i) return 0x80070057u; *o = &g_dv; return 0; }
+static H uint32_t dv_flowc(com *c, uint32_t *s) { SND("dv_flowc"); *s = 1; return 0; }
+static void *ep_vt[] = {UNK, F(dv_flow)}, *epc_vt[] = {UNK, F(dv_flowc)}; static com g_ep = {ep_vt, 1}, g_epc = {epc_vt, 1};
+static H uint32_t dv_qi(com *c, const uint32_t *i, void **o) { SND("dv_qi"); if (i[0] == 0x1be09788) { *o = c->a ? &g_epc : &g_ep; return 0; } *o = c; return 0; }
+/* the capture device: the same object kinds, marked by its a field (pointing at itself) */
+static void *dv_vt[] = {F(dv_qi), F(c_add), F(c_rel), F(dv_act), F(dv_props), F(dv_id), F(dv_state)}; static com g_dv = {dv_vt, 1}, g_dvc = {dv_vt, 1, &g_dvc};
+#if TARGET_OS_IOS
+static int g_hasin(void) { return 0; }   /* no capture device is offered on iOS/iPadOS (it would need the microphone permission) */
+#else
+static int g_hasin(void) {   /* the Mac has an input device (a microphone, a line in, an interface) */
+    AudioObjectPropertyAddress pa = { kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioDeviceID d = 0; UInt32 n = sizeof d; return !AudioObjectGetPropertyData(kAudioObjectSystemObject, &pa, 0, NULL, &n, &d) && d != 0; }
+#endif
+/* a device collection: eRender (0) the speakers, eCapture (1) the input when there is one, eAll (2) both */
+typedef struct { com c; int n; com *d[2]; } dcl;
+static H uint32_t dc_n(com *c, uint32_t *n) { SND("dc_n"); *n = ((dcl *)c)->n; return 0; }
+static H uint32_t dc_it(com *c, uint32_t i, void **o) { SND("dc_it"); dcl *l = (dcl *)c; if (i >= (uint32_t)l->n) return 0x80070057u; *o = l->d[i]; return 0; }
 static void *dc_vt[] = {UNK, F(dc_n), F(dc_it)};
-static H uint32_t de_enum(com *c, uint32_t flow, uint32_t st, void **o) { SND("de_enum"); com *d = mk(dc_vt, sizeof(com)); d->a = flow != 1 ? &g_dv : 0; *o = d; return 0; }
-static H uint32_t de_def(com *c, uint32_t flow, uint32_t role, void **o) { SND("de_def"); if (flow == 1) { *o = 0; return 0x80070490u; } *o = &g_dv; return 0; }
-static H uint32_t de_get(com *c, void *id, void **o) { SND("de_get"); *o = &g_dv; return 0; }
+static H uint32_t de_enum(com *c, uint32_t flow, uint32_t st, void **o) { SND("de_enum"); dcl *d = (dcl *)mk(dc_vt, sizeof *d);
+    if (flow != 1) d->d[d->n++] = &g_dv; if (flow != 0 && g_hasin()) d->d[d->n++] = &g_dvc; *o = d; return 0; }
+static H uint32_t de_def(com *c, uint32_t flow, uint32_t role, void **o) { SND("de_def"); if (flow == 1) { if (!g_hasin()) { *o = 0; return 0x80070490u; } *o = &g_dvc; return 0; } *o = &g_dv; return 0; }
+static H uint32_t de_get(com *c, const uint16_t *id, void **o) { SND("de_get"); int in = 0; for (int k = 0; id && id[k] && k < 64; k++) if (id[k] == '-' && id[k + 1] == 'i' && id[k + 2] == 'n') in = 1; *o = in ? &g_dvc : &g_dv; return 0; }
 static void *de_vt[] = {UNK, F(de_enum), F(de_def), F(de_get), F(s_ok), F(s_ok)};
 /* ---------------------------------------------------------------- XAudio2 */
 #define MAXV 1024
@@ -223,4 +267,16 @@ static H uint32_t fx_make2(const void *clsid, void **o, const void *d, uint32_t 
 #define XD(DL, i) NAT(DL, "XAudio2Create", xa_create, a##i) NAT(DL, "XAudio2CreateWithVersionInfo", xa_create, b##i) NAT(DL, "#1", xa_create, c##i) NAT(DL, "CreateAudioReverb", fx_make, d##i) NAT(DL, "CreateAudioVolumeMeter", fx_make, e##i) NAT(DL, "CreateFX", fx_make2, f##i) NAT(DL, "X3DAudioInitialize", x3_init, g##i) NAT(DL, "X3DAudioCalculate", x3_calc, h##i)
 XD("XAudio2_8.dll", 8) XD("XAudio2_9.dll", 9) XD("xaudio2_9redist.dll", 9r) NAT("X3DAudio1_7.dll", "X3DAudioInitialize", x3_init, x7a) NAT("X3DAudio1_7.dll", "X3DAudioCalculate", x3_calc, x7b) NAT("XAPOFX1_5.dll", "CreateFX", fx_make2, x15)
 /* objects made by class id; 0 when the class is not one of ours */
-void *w64_game_object(const uint32_t *c) { switch (c[0]) { case 0xbcde0395: return mk(de_vt, sizeof(com)); case 0x5a508685: return mkxa(1); case 0xcac1105f: case 0x6a93130e: case 0xe48c5a3f: return mk(fx_vt, sizeof(com)); } return 0; }
+/* The taskbar button (TaskbarList: ITaskbarList, 2, 3, 4). A program's progress (a copy, a download) shows as a
+   percentage on its Dock icon, an error or a pause as "!"; tabs, thumbnail buttons and overlays have no Dock
+   counterpart and succeed. */
+static uint32_t tb_state;
+#if TARGET_OS_IOS
+static void tb_badge(NSString *s) { (void)s; }   /* no Dock tile on iOS/iPadOS */
+#else
+static void tb_badge(NSString *s) { [s retain]; dispatch_async(dispatch_get_main_queue(), ^{ NSApp.dockTile.badgeLabel = s; [s release]; }); }
+#endif
+static H uint32_t tb_prog(com *c, void *hw, uint64_t done, uint64_t total) { if ((tb_state == 2 || tb_state & 0xc) && total) tb_badge(tb_state & 0xc ? @"!" : [NSString stringWithFormat:@"%d%%", (int)(done * 100 / total)]); return 0; }
+static H uint32_t tb_st(com *c, void *hw, uint32_t f) { tb_state = f; tb_badge(!f ? nil : f & 0xc ? @"!" : f == 1 ? @"\u2026" : nil); return 0; }
+static void *tb_vt[] = {UNK, F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(tb_prog), F(tb_st), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok), F(s_ok)};
+void *w64_game_object(const uint32_t *c) { switch (c[0]) { case 0x56fdf344: return mk(tb_vt, sizeof(com)); case 0xbcde0395: return mk(de_vt, sizeof(com)); case 0x5a508685: return mkxa(1); case 0xcac1105f: case 0x6a93130e: case 0xe48c5a3f: return mk(fx_vt, sizeof(com)); } return 0; }

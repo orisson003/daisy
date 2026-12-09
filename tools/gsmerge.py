@@ -89,7 +89,10 @@ def respace(s, fn):
             if y is None: continue
             m = re.search(r'!"[^"]*", i32 (\d+), i32 (\d+), i32 (-?\d+)', M[y])
             if m: new[y] = fn(c, int(m[1]), int(m[2]), int(m[3]))
-    return re.sub(r'^!(\d+) = !\{(.*)\}\s*$', lambda z: f'!{z[1]} = !{{{re.sub(r"""(!"[^"]*", i32 )\d+""", lambda w: w[1] + str(new[int(z[1])]), z[2], count=1)}}}' if int(z[1]) in new else z[0], s, flags=re.M)
+    def node(z):   # (the inner substitution outside the f-string: Python before 3.12 refuses a backslash inside one)
+        inner = re.sub(r'(!"[^"]*", i32 )\d+', lambda w: w[1] + str(new[int(z[1])]), z[2], count=1)
+        return f'!{z[1]} = !{{{inner}}}'
+    return re.sub(r'^!(\d+) = !\{(.*)\}\s*$', lambda z: node(z) if int(z[1]) in new else z[0], s, flags=re.M)
 def visfix(s, v, R):
     """stages merged into one vertex shader: a resource this stage reaches only through a root parameter visible to this stage alone
     moves to space + 100 * stage (tools/msc12/conv12.c moves the parameter the same way), so another stage's b0 is not taken for it"""
@@ -127,7 +130,11 @@ def dxbc11(d):
             if r:
                 for x in refs(M[int(r[1])]):
                     if x is not None: ids.update(y for y in refs(M[x]) if y is not None)
-            sp = SPACE[k[1]]; s = re.sub(r'^!(\d+) = !\{(.*)\}\s*$', lambda z: f'!{z[1]} = !{{{re.sub(r"""(!"[^"]*", i32 )\d+""", lambda w: w[1] + str(sp), z[2], count=1)}}}' if int(z[1]) in ids else z[0], s, flags=re.M)
+            sp = SPACE[k[1]]
+            def node(z, sp=sp):   # (as above: no backslash inside an f-string before Python 3.12)
+                inner = re.sub(r'(!"[^"]*", i32 )\d+', lambda w: w[1] + str(sp), z[2], count=1)
+                return f'!{z[1]} = !{{{inner}}}'
+            s = re.sub(r'^!(\d+) = !\{(.*)\}\s*$', lambda z: node(z) if int(z[1]) in ids else z[0], s, flags=re.M)
             open(t + '/a.ll', 'w').write(stagemerge.clean(s)); q = subprocess.run([ASM, t + '/a.ll', t + '/b.dxc', LIB], capture_output=True, text=True)
             if q.returncode: print(f'{os.path.basename(f)}: assemble: {q.stdout[:160]}'); bad += 1; continue
             os.replace(t + '/b.dxc', f); n += 1

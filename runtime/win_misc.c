@@ -181,6 +181,20 @@ NATIVE(advapi32, RegDeleteKeyW, 2) {
     }
     free(k); pthread_mutex_unlock(&g_rl); return r;
 }
+/* SHDeleteKey: the key, everything below it, and their values (RegDeleteKey refuses a key that has subkeys) */
+static uint32_t del_tree(uint32_t h, char *sub) {
+    pthread_mutex_lock(&g_rl); reg_load();
+    char *k = key_path(h, sub); uint32_t r = 2;
+    if (k && key_exists(k) && strchr(k, '\\')) {
+        size_t kl = strlen(k); r = 0;
+        for (uint32_t i = 0; i < g_nkeys;) if (!strcmp(g_keys[i], k) || (!strncmp(g_keys[i], k, kl) && g_keys[i][kl] == '\\')) { free(g_keys[i]); g_keys[i] = g_keys[--g_nkeys]; } else i++;
+        for (uint32_t i = 0; i < g_nrv;) if (!strcmp(g_rv[i].key, k) || (!strncmp(g_rv[i].key, k, kl) && g_rv[i].key[kl] == '\\')) { free(g_rv[i].key); free(g_rv[i].name); free(g_rv[i].data); g_rv[i] = g_rv[--g_nrv]; } else i++;
+        reg_save();
+    }
+    free(k); pthread_mutex_unlock(&g_rl); return r;
+}
+NATIVE(shlwapi, SHDeleteKeyW, 2) { char *sub = a[1] ? w2u(P(a[1])) : 0; uint32_t r = del_tree(a[0], sub); free(sub); return r; }
+NATIVE(shlwapi, SHDeleteKeyA, 2) { return del_tree(a[0], a[1] ? (char *)P(a[1]) : 0); }
 /* the direct subkeys of a key, in the store's order */
 static const char *subkey(const char *k, uint32_t idx, uint32_t *count, uint32_t *maxlen) {
     size_t kl = strlen(k); uint32_t n = 0; const char *hit = 0; if (maxlen) *maxlen = 0;

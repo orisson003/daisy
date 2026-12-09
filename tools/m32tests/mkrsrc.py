@@ -1,5 +1,5 @@
 # mkrsrc.py <file>: give <file> a classic resource fork with TEXT 128 and TEXT 129 named "hello"
-import struct, sys, os
+import struct, sys
 res = [(b'TEXT', 128, None, b'resource fork text one'), (b'TEXT', 129, b'hello', b'second, by name')]
 data = b''; offs = []
 for t, i, n, d in res: offs.append(len(data)); data += struct.pack('>I', len(d)) + d

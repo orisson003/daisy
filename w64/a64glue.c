@@ -96,7 +96,7 @@ static const a64_reg *reg_at(uint64_t a) {
 
 /* ---------------------------------------------------------------- the dispatcher's tables */
 typedef void (*blk_t)(cpu_t *);
-#define A64_CBN 4096
+#define A64_CBN 4096                             /* native entry slots (w64/a64entry.h) */
 __attribute__((visibility("hidden"))) uint64_t a64_cbtgt[A64_CBN];
 void a64_cbslots(void);
 static blk_t block_at(uint64_t a) {
@@ -163,12 +163,7 @@ void a64_go(cpu_t *c);
 /* one level: a call from here into the program (or to a function of ours by its address) */
 static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *marker) {
     cpu_t *c = a64_cpu(); cpu_t save = *c;
-    uint64_t sp = ((c->r[4] - 256) & ~15ull) - 8 * (uint64_t)(n > 4 ? (n + 1) & ~1 : 4);
-    for (int k = 4; k < n; k++) ST64(0, sp + 8 * k, args[k]);
-    sp -= 8; ST64(0, sp, (uint64_t)(uintptr_t)marker);
-    static const int reg[4] = {1, 2, 8, 9};
-    for (int k = 0; k < 4; k++) { c->r[reg[k]] = k < n ? args[k] : 0; memset(&c->x[k], 0, 16); if (k < n) c->x[k].q[0] = args[k]; }
-    c->r[4] = sp; c->eip = fn; c->depth++;
+    uint64_t sp = a64_frame(c, fn, n, args, (uint64_t)(uintptr_t)marker); c->depth++;
     level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv;
     _setjmp(lv.jb);                              /* (no signal mask: a system call per callback) a resume (exception, longjmp) into this level comes back here */
     a64_go(t_cpu);
@@ -178,6 +173,12 @@ static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *mar
     return rax;
 }
 uint64_t a64_call64(uint64_t fn, int n, const uint64_t *args) { return run(fn, n, args, a64_end); }
+/* a Lua error (tools/luajit_bridge.c) or any other jump that skips calls into the program: the levels it jumped over are
+   dropped, and the register file is put back as it was before them */
+void *a64_level_mark(void) { return t_lv; }
+/* xmm0 as the last call into the program left it: a callback that returns floating point (tools/cef_bridge.c) */
+uint64_t a64_last_x0(void) { return t_x0.q[0]; }
+void a64_level_restore(void *mark, const cpu_t *save) { t_lv = mark; if (t_cpu && save) *t_cpu = *save; }
 /* continue the program at the state in the register file, on whichever level holds that stack frame */
 static __attribute__((noreturn)) void resume(cpu_t *c) {
     level *l = t_lv;
@@ -317,15 +318,15 @@ static int a64_avx(void) {
     return 1;
 }
 void a64_cpuid(cpu_t *c) {
-    /* what the lifter implements: SSE and SSE2 (with cmpxchg16b, popcnt and lzcnt, which it lifts too) */
+    /* what the lifter implements: SSE to SSE4.2 (with cmpxchg16b, popcnt and lzcnt, which it lifts too) */
     uint32_t leaf = (uint32_t)c->r[0], a = 0, b = 0, cx = 0, d = 0;
     int avx = a64_avx();
     if (leaf == 0) { a = avx ? 7 : 1; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
     /* edx: fpu tsc cx8 cmov fxsr sse sse2. NOT mmx (bit 23): the lifter has no MMX registers, and SDL2 picks its MMX
        blitters when the bit is set (NXEngine on arm64 stopped at the first emms) */
-    /* ecx: sse3 (0), ssse3 (9), cx16 (13), sse4.1 (19), popcnt (23). Not sse4.2 (20): pcmpestri/pcmpistri are not lifted yet
-       (crc32 and pcmpgtq are). tests/arm64/certify.py proves every one of these against x86 */
-    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26;
+    /* ecx: sse3 (0), ssse3 (9), cx16 (13), sse4.1 (19), sse4.2 (20: crc32, pcmpgtq and the string compares), popcnt (23).
+       tests/arm64/certify.py proves every one of these against x86 */
+    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26;
         if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28; }   /* fma xsave osxsave avx (xgetbv answers 7) */
     else if (leaf == 7 && avx && (uint32_t)c->r[1] == 0) b = 1u << 3 | 1u << 5 | 1u << 8;   /* bmi1 avx2 bmi2 */
     else if (leaf == 0x80000000) a = 0x80000001;
@@ -351,63 +352,10 @@ void a64_fiber_switch(void **save, void *to) {
     memcpy(*save, c, sizeof *c); memcpy(c, to, sizeof *c);
 }
 
-/* ---------------------------------------------------------------- calls into the program from typed pointers */
-uint64_t a64_fault_call(uint64_t fn, const uint64_t *x) { return run(fn, 8, x, a64_end); }
-double a64_fault_x0(void) { return t_x0.g[0]; }
-void a64_fault_tramp(void);
-__asm__(".text\n.p2align 2\n.globl _a64_fault_tramp\n_a64_fault_tramp:\n"
-        " stp x29, x30, [sp, #-16]!\n mov x29, sp\n sub sp, sp, #64\n"
-        " stp x0, x1, [sp]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n stp x6, x7, [sp, #48]\n"
-        " mov x0, x16\n mov x1, sp\n bl _a64_fault_call\n str x0, [sp]\n bl _a64_fault_x0\n ldr x0, [sp]\n"
-        " add sp, sp, #64\n ldp x29, x30, [sp], #16\n ret\n");
-/* A function pointer of the program passed to one of our functions as a typed callback (qsort's comparator, a thread
-   start, an enumeration callback): the thunk swaps it for one of these native entry points, which loads the program's
-   address and makes the same call the fault handler would, without the fault. A signal costs microseconds and
-   qsort calls its comparator once per comparison. The slots are fixed code (no executable memory is made at run
-   time) and are never reused: a program has few distinct callbacks. When they run out the pointer stays as it was
-   and the call takes the fault path. */
-__asm__(".text\n.p2align 2\n.globl _a64_cbslots\n_a64_cbslots:\n"
-        ".set a64cbn, 0\n.rept 4096\n movz x16, #a64cbn\n b La64cb\n.set a64cbn, a64cbn + 1\n.endr\n"
-        "La64cb:\n b _a64_slot_tramp\n");
-/* a slot's call: x0-x7 and d0-d7 as the native caller left them (arm64 numbers integer and floating point arguments
-   separately); the callback's type (bit k set = argument k is floating point) puts each in its Windows position */
-static uint8_t a64_cbmask[A64_CBN];
-uint64_t a64_slot_call(uint64_t i, const uint64_t *x, const uint64_t *d) {
-    uint64_t a[8]; a64_cb_args(a64_cbmask[i], x, d, a);
-    return run(a64_cbtgt[i], 8, a, a64_end);
-}
-__asm__(".text\n.p2align 2\n_a64_slot_tramp:\n"
-        " stp x29, x30, [sp, #-16]!\n mov x29, sp\n sub sp, sp, #128\n"
-        " stp x0, x1, [sp]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n stp x6, x7, [sp, #48]\n"
-        " stp d0, d1, [sp, #64]\n stp d2, d3, [sp, #80]\n stp d4, d5, [sp, #96]\n stp d6, d7, [sp, #112]\n"
-        " mov x0, x16\n mov x1, sp\n add x2, sp, #64\n bl _a64_slot_call\n str x0, [sp]\n bl _a64_fault_x0\n ldr x0, [sp]\n"
-        " add sp, sp, #128\n ldp x29, x30, [sp], #16\n ret\n");
-void *a64_cb(void *p) { return a64_cbm(p, 0); }
-void *a64_cbm(void *p, unsigned mask) {
-    static uint64_t key[2 * A64_CBN]; static uint16_t val[2 * A64_CBN]; static uint32_t used; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    uint64_t a = (uint64_t)(uintptr_t)p;
-    if (!a || !reg_at(a)) return p;                       /* ours, or null */
-    unsigned h = (unsigned)((a >> 2) ^ (a >> 15)) & (2 * A64_CBN - 1);
-    for (unsigned k = h;; k = (k + 1) & (2 * A64_CBN - 1)) {
-        uint64_t q = __atomic_load_n(&key[k], __ATOMIC_ACQUIRE);
-        if (q == a) return (char *)a64_cbslots + 8 * val[k];
-        if (!q) break;
-    }
-    pthread_mutex_lock(&mu);
-    void *r = p;
-    for (unsigned k = h;; k = (k + 1) & (2 * A64_CBN - 1)) {
-        if (key[k] == a) { r = (char *)a64_cbslots + 8 * val[k]; break; }
-        if (key[k]) continue;
-        if (used < A64_CBN) {
-            a64_cbtgt[used] = a; a64_cbmask[used] = (uint8_t)mask; val[k] = (uint16_t)used;
-            __atomic_store_n(&key[k], a, __ATOMIC_RELEASE);  /* published after its slot is filled */
-            r = (char *)a64_cbslots + 8 * used++;
-        }
-        break;
-    }
-    pthread_mutex_unlock(&mu);
-    return r;
-}
+/* ---------------------------------------------------------------- calls into the program from native code */
+static int a64_prog(uint64_t a) { return reg_at(a) != 0; }
+static const a64_mod64 *a64_code_at(uint64_t a) { const a64_reg *r = reg_at(a); return r ? r->code : 0; }
+#include "a64entry.h"
 /* a memory fault in lifted code: the lifter stored the registers and the instruction's address in cpu_t before the
    access (lift_a64.py, precise state), so this is the context Windows gives the handler for an access violation */
 static __thread uint64_t t_av[2];
@@ -427,11 +375,7 @@ static int in_lifted(uint64_t pc) {
 static struct sigaction g_prev[32];
 static void on_fault(int s, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_; uint64_t pc = uc->uc_mcontext->__ss.__pc;
-    if ((uint64_t)(uintptr_t)si->si_addr == pc && reg_at(pc)) {
-        /* a jump to the program's code from ours: run it as a call from here, then return where the jump would */
-        uc->uc_mcontext->__ss.__x[16] = pc; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)a64_fault_tramp;
-        return;
-    }
+    if (a64_entry_fault(si, uc)) return;   /* a jump to the program's code from ours (w64/a64entry.h) */
     if (t_cpu && t_lv && in_lifted(pc)) {
         /* ESR's WnR bit (ISS bit 6) says a write; Windows' first parameter is 0 for a read, 1 for a write */
         t_av[0] = (uc->uc_mcontext->__es.__esr >> 6) & 1; t_av[1] = (uint64_t)(uintptr_t)si->si_addr;

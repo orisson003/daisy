@@ -12,6 +12,11 @@ memory are compared. A flag the Intel manual leaves undefined after an instructi
 assembled for 64-bit mode with 32-bit operands (identical results in the low 32 bits); forms that only exist in 32-bit
 mode (push/pop of 32-bit registers, pusha) are left to the 64-bit cases.
 
+Invalid operations on purpose (invalid_cases, state 'fpinv'): 0/0, inf - inf, 0 * inf, roots of negatives,
+conversions of infinities and NaNs, and NaN pairs, for x87 and SSE arithmetic; these states come from a generator of
+their own, so the other cases' states are the same as before they were added. The lifter's memory order policy
+(DAISY_A64_ORDER, default tso) applies here too: run once per policy to certify each one's helpers.
+
 x87: the stack, its tags, top, the control word and C0-C3 are compared (the cases run with Windows' 53-bit precision,
 which is what the lifter's doubles hold); C0-C3 only where the manual defines them, and C1 (the rounding indicator)
 only for fxam and fprem. Branches: each one's target is a marker, and the path taken (and, for calls, what was pushed)
@@ -143,6 +148,9 @@ def cases(mode):
     if mode == 64:
         add('lea rax, [rbx + rcx*8 - 100]'); add('lea eax, [rbx + rcx*2 + 5]'); add('lea r9, [r10 + r11]')
         add('add r8, r9'); add('sub r12d, r13d'); add('xor r14w, r15w'); add('mov r10b, sil'); add('shl r11, cl', AF | OF, 'cl')
+        # RIP-relative addressing: the lifted 64-bit cases sit at the addresses cert_x86 runs them at, so the address
+        # each one forms is the same on both halves (a load through rip would read code, which the lifted half does not map)
+        add('lea rax, [rip + 0x1234]'); add('lea r9, [rip - 8]'); add('lea ecx, [rip + 0x7ffffff0]')
     add('lahf'); add('sahf'); add('clc'); add('stc'); add('cmc'); add('cld'); add('std')
     add('xlatb')
     for p in ('movs', 'stos', 'lods', 'scas', 'cmps'):
@@ -197,7 +205,7 @@ def cases(mode):
               'cvttps2dq xmm1, xmm2', 'cvtps2pd xmm1, xmm2', 'cvtpd2ps xmm1, xmm2', 'cvtdq2pd xmm1, xmm2', 'cvttpd2dq xmm1, xmm2',
               'cvtpd2dq xmm1, xmm2', f'stmxcsr {m(32)}', f'movnti {m(32)}, eax'):
         add(t)
-    # SSE3, SSSE3, SSE4.1 and crc32/pcmpgtq: what a64_cpuid advertises
+    # SSE3, SSSE3, SSE4.1 and SSE4.2: what a64_cpuid advertises
     for op in ('haddps hsubps haddpd hsubpd addsubps addsubpd pshufb pmaddubsw pmulhrsw phaddw phaddd phaddsw phsubw phsubd '
                'phsubsw pabsb pabsw pabsd psignb psignw psignd pmaxsb pmaxsd pmaxuw pmaxud pminsb pminsd pminuw pminud '
                'pcmpeqq pcmpgtq pmuldq movsldup movshdup phminposuw').split():
@@ -212,13 +220,33 @@ def cases(mode):
               'roundps xmm1, xmm2, 0', 'roundps xmm1, xmm2, 1', 'roundpd xmm1, xmm2, 2',
               'roundpd xmm1, xmm2, 3', 'roundss xmm1, xmm2, 0', 'roundsd xmm1, xmm2, 3', 'roundps xmm1, xmm2, 4',
               'mpsadbw xmm1, xmm2, 5', 'dpps xmm1, xmm2, 0xf1', 'dppd xmm1, xmm2, 0x31', 'crc32 eax, bl', 'crc32 eax, bx', 'crc32 eax, ebx',
-              f'crc32 eax, {m(32)}', f'movntdqa {xm}'):
+              f'crc32 eax, {m(32)}', f'crc32 eax, {m(8)}', f'crc32 eax, {m(16)}', f'movntdqa {xm}'):
         add(t)
+    # SSE4.2 string compares: every element format x aggregation x polarity (64 imm8 values per instruction), imm bit 6
+    # (index / mask selection) both ways for every format and aggregation, register operands; a spread of the same
+    # with the second operand in memory. The states (adj 'pcmpstr') make strings that match: a small alphabet, zero
+    # terminators at chosen elements, a's prefix copied into b, and explicit lengths around 0, 8 and 16 of both signs
+    for mn in ('pcmpistri', 'pcmpistrm', 'pcmpestri', 'pcmpestrm'):
+        for k in range(64):
+            add(f'{mn} xmm1, xmm2, {k | ((k >> 4 ^ k >> 2) & 1) << 6:#x}', 0, 'pcmpstr')
+        for k in (0x00, 0x0c, 0x44, 0x1a, 0x39, 0x47, 0x74, 0x2d, 0x0e, 0x7b):
+            add(f'{mn} xmm1, {m(128)}, {k:#x}', 0, 'pcmpstr')
     # ptest: the manual clears OF SF AF PF; Rosetta leaves them as they were, so only ZF and CF are compared
     add('ptest xmm1, xmm2', 0x894); add(f'ptest {xm}', 0x894)
     if mode == 64:
-        for t in ('pinsrq xmm1, rax, 1', 'pextrq rax, xmm1, 1', 'crc32 rax, rbx'):
+        for t in ('pinsrq xmm1, rax, 1', 'pextrq rax, xmm1, 1', 'crc32 rax, rbx', 'crc32 rax, bl', f'crc32 rax, {m(64)}', f'crc32 rax, {m(8)}'):
             add(t)
+        # pcmpestri/pcmpestrm with REX.W read their lengths from rax and rdx (the assembler has no spelling for it):
+        # 66 48 0f 3a 61/60 ca ib = xmm1, xmm2; 66 48 0f 3a 61/60 4b 08 ib = xmm1, [rbx + 8]
+        for op in (0x61, 0x60):
+            for k in (0x00, 0x0c, 0x18, 0x4d, 0x36, 0x71):
+                add(f'.byte 0x66, 0x48, 0x0f, 0x3a, {op:#x}, 0xca, {k:#x}', 0, 'pcmpstr')
+            add(f'.byte 0x66, 0x48, 0x0f, 0x3a, {op:#x}, 0x4b, 0x08, 0x0c', 0, 'pcmpstr')
+        # the VEX forms (offered with AVX): the same operation; vpcmpXstrm also clears the upper half of ymm0
+        for mn in ('vpcmpistri', 'vpcmpistrm', 'vpcmpestri', 'vpcmpestrm'):
+            for k in (0x00, 0x0c, 0x58, 0x3d):
+                add(f'{mn} xmm1, xmm2, {k:#x}', 0, 'pcmpstr')
+            add(f'{mn} xmm1, xmmword ptr [rbx + 8], 0x0c', 0, 'pcmpstr')
     if mode == 64:
         for t in ('movq xmm1, rax', 'movq rax, xmm1', 'cvtsi2ss xmm1, rax', 'cvtsi2sd xmm1, rax', 'cvtss2si rax, xmm1',
                   'cvttss2si rax, xmm1', 'cvtsd2si rax, xmm1', 'cvttsd2si rax, xmm1', 'movnti qword ptr [rbx + 8], rax',
@@ -253,10 +281,76 @@ def cases(mode):
     fx('fprem', C0 | C1 | C2 | C3); fx('fprem1', C0 | C1 | C2 | C3)
     for t in ('fsin', 'fcos', 'fsincos', 'fptan', 'fpatan', 'f2xm1', 'fyl2x', 'fyl2xp1'):
         fx(t, C2, 'x87trig' if t in ('fsin', 'fcos', 'fsincos', 'fptan') else 'x87small', True)
+    invalid_cases(out, b, mode, X87)
     return [(t, u | nan_known(t), *rest) for t, u, *rest in out]
 
 
 X87 = 1 << 31
+
+
+def invalid_cases(out, b, mode, x87):
+    """invalid operations and NaN operands on purpose (state 'fpinv', the table INV): 0/0, inf - inf, 0 * inf, the
+    root of a negative, conversions of infinities and NaNs, and two NaNs that differ in sign or significand. x86 makes
+    the negative indefinite (0xfff8... / 0xffc00000) where arm64 makes a positive default NaN; the x87 picks between two
+    NaNs by significand, SSE takes the first operand's. The x87 texts end in a comment so they differ from the random
+    state cases of the same instruction; C0-C3 are not compared (the value, top and tags are)."""
+    inv = ' # invalid'
+    for op in ('fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr'):
+        for t in (f'{op} st, st(1)', f'{op} st(1), st', f'{op} dword ptr [{b} + 24]', f'{op} qword ptr [{b} + 32]',
+                  f'{op}p st(2), st', f'fi{op[1:]} dword ptr [{b} + 40]'):
+            out.append((t + inv, x87, 'fpinv', False, None))
+    for t in ('fsqrt', 'fsin', 'fcos', 'fscale', 'fprem', 'fprem1', 'fpatan', 'fyl2x', f'fld qword ptr [{b} + 32]',
+              f'fld dword ptr [{b} + 24]', f'fstp qword ptr [{b} + 8]', f'fstp dword ptr [{b} + 8]', f'fstp tbyte ptr [{b} + 8]',
+              f'fistp dword ptr [{b} + 8]'):
+        # transcendental results within 4 units of the last place (as the random-state cases); a NaN must still match
+        # bit for bit (cmp87 compares the bytes first, and a NaN is never within a distance)
+        out.append((t + inv, x87, 'fpinv', t in ('fsin', 'fcos', 'fpatan', 'fyl2x'), None))
+    S, D = 'xmm3, xmm4', 'xmm5, xmm6'   # INV's pairs: single precision in xmm3/xmm4, double in xmm5/xmm6
+    for op in ('add', 'sub', 'mul', 'div'):
+        for t in (f'{op}ss {S}', f'{op}ss xmm3, dword ptr [{b} + 24]', f'{op}sd {D}', f'{op}sd xmm5, qword ptr [{b} + 32]',
+                  f'{op}ps {S}', f'{op}pd {D}'):
+            out.append((t, 0, 'fpinv', False, None))
+    for t in (f'sqrtss {S}', f'sqrtsd {D}', f'sqrtsd xmm5, qword ptr [{b} + 32]', f'sqrtps {S}', f'sqrtpd {D}',
+              'cvtss2sd xmm5, xmm4', 'cvtsd2ss xmm3, xmm6', 'cvtps2pd xmm5, xmm4', 'cvtpd2ps xmm3, xmm6', 'cvtps2dq xmm3, xmm4',
+              'cvttps2dq xmm3, xmm4', 'cvtpd2dq xmm3, xmm6', 'cvttpd2dq xmm3, xmm6', 'cvtss2si eax, xmm4', 'cvttss2si eax, xmm4',
+              'cvtsd2si eax, xmm6', 'cvttsd2si eax, xmm6') + (('cvtss2si rax, xmm4', 'cvttsd2si rax, xmm6') if mode == 64 else ()):
+        out.append((t, 0, 'fpinv', False, None))
+    if mode == 64:
+        for t in ('vaddss xmm3, xmm3, xmm4', 'vmulsd xmm5, xmm5, xmm6', 'vdivsd xmm5, xmm5, xmm6', 'vsqrtsd xmm5, xmm5, xmm6',
+                  'vsubps ymm3, ymm3, ymm4', 'vdivpd ymm5, ymm5, ymm6', 'vsqrtpd ymm5, ymm6'):
+            out.append((t, 0, 'fpinv', False, None))
+
+
+# the 'fpinv' operand pairs, as (double bits, single bits): a is ST(0), xmm3 / xmm5; b is ST(1) and ST(2), xmm4 /
+# xmm6; the memory operand is b, or a signalling NaN where INV_MEM says (the x87 registers never hold one: the x86
+# half loads them through the 80-bit format, which quiets it)
+_Z, _NZ, _I, _NI = (0, 0), (1 << 63, 1 << 31), (0x7ff0000000000000, 0x7f800000), (0xfff0000000000000, 0xff800000)
+_QN, _NQN = (0x7ff8000000000000, 0x7fc00000), (0xfff8000000000000, 0xffc00000)
+_PQ, _NPQ = (0x7ff8000000000123, 0x7fc00123), (0xfffc000000000000, 0xffe00000)   # payloads: NPQ's significand is larger
+_SN = (0x7ff0000000000001, 0x7f800001)
+
+
+def _fv(v): return (struct.unpack('<Q', struct.pack('<d', v))[0], struct.unpack('<I', struct.pack('<f', v))[0])
+
+
+INV = [(_Z, _Z), (_I, _I), (_I, _NI), (_NZ, _Z), (_I, _Z), (_Z, _I), (_NI, _NZ), (_QN, _NQN),
+       (_PQ, _NPQ), (_fv(-3.0), _Z), (_NI, _fv(2.0)), (_NQN, _fv(1.0)), (_fv(1.0), _NPQ), (_NZ, _NI), (_NI, _I), (_I, _PQ)]
+INV_MEM = {8: _SN, 14: _SN}
+
+
+def inv_state(s, x, mem, st, top):
+    """state s of the 'fpinv' cases (no random numbers: the other cases' states stay as they were)"""
+    a, bb = INV[s]
+    mb = INV_MEM.get(s, bb)
+    for i, v in enumerate((a, bb, bb)):
+        st[(top + i) & 7] = struct.unpack('<d', struct.pack('<Q', v[0]))[0]
+    struct.pack_into('<I', mem, 128 + 24, mb[1]); struct.pack_into('<Q', mem, 128 + 32, mb[0])
+    struct.pack_into('<I', mem, 128 + 40, 0 if s % 2 == 0 else 3)   # fidiv by 0: 0/0 is invalid, x/0 is not
+    lane = lambda k: INV[(s + k) % 16]   # noqa: E731  the other lanes take the next rows
+    x[3] = struct.pack('<4I', *(lane(k)[0][1] for k in range(4)))
+    x[4] = struct.pack('<4I', *((INV_MEM.get(s, lane(k)[1]) if k == 0 else lane(k)[1])[1] for k in range(4)))
+    x[5] = struct.pack('<2Q', *(lane(k)[0][0] for k in range(2)))
+    x[6] = struct.pack('<2Q', *((INV_MEM.get(s, lane(k)[1]) if k == 0 else lane(k)[1])[0] for k in range(2)))
 # Rosetta flips the sign of a NaN that a horizontal subtract, addsub or a negating FMA passes through; the manual (and
 # the lifter) pass it unchanged. Those forms compare everything but the sign of a lane that is a NaN on both sides.
 NANSIGN, NAN64 = 1 << 32, 1 << 33
@@ -368,6 +462,28 @@ def xval(rnd, s):
     return bytes(rnd.getrandbits(8) for _ in range(16))
 
 
+# pcmpXstrX states: alphabets small enough that elements match (signed and unsigned bytes and words differ on the
+# third); explicit lengths in and past 0..16 of both signs, INT_MIN, and 64-bit values whose low half says otherwise
+PCMP_ALPHA = (b'ab', b'abcz', bytes((1, 0x7f, 0x80, 0xff, 0x41)), b'aAzZ09')
+PCMP_LEN = (0, 1, 2, 3, 5, 7, 8, 9, 15, 16, 17, 100, -1, -3, -8, -9, -16, -17, 0x7fffffff, 0x80000000,
+            0xfffffffffffffffd, 0x8000000000000000, 0x100000003, 0xffffffff00000005)
+
+
+def pcmpstr_vals(rnd, s):
+    al = PCMP_ALPHA[s % 4]
+    a = bytearray(rnd.choice(al) for _ in range(16)); b = bytearray(rnd.choice(al) for _ in range(16))
+    if s % 4 == 3:
+        a[:6] = b'azAZ09'   # three ranges, for the range aggregation
+    za = (None, 2, 6, 0, 11, None, 4, 15)[s % 8]          # a zero byte and its word: the end of an implicit string
+    zb = (None, None, 9, 14, 1, 0, None, 7)[s * 3 % 8]
+    if s % 2:   # b holds a's first elements at j (cut off where b ends: a partial match at the end)
+        k = za if za else 4; j = rnd.randrange(16); n = min(k, 16 - j); b[j:j + n] = a[:n]
+    for v, z in ((a, za), (b, zb)):
+        if z is not None:
+            v[z] = 0; v[z ^ 1] = 0
+    return bytes(a), bytes(b), rnd.choice(PCMP_LEN), rnd.choice(PCMP_LEN)
+
+
 def states(mode, adj, rnd, taddr=0):
     B = BUF[mode]
     mask = 0xffffffff if mode == 32 else 0xffffffffffffffff
@@ -405,6 +521,10 @@ def states(mode, adj, rnd, taddr=0):
         if adj == 'equal' and s % 2:
             r[2] = r[0]   # the destination (rdx) equal to the comparand (rax), so the exchange happens
         x = [xval(rnd, s + k) for k in range(16)]
+        if adj == 'pcmpstr':   # xmm1 and xmm2 (and the same at [rbx + 8]) are the strings; rax and rdx the lengths
+            x[1], x[2], la, lb = pcmpstr_vals(rnd, s)
+            r[0], r[2] = la & mask, lb & mask
+            mem[136:152] = x[2]
         if adj == 'shcount':
             x[2] = struct.pack('<Q', s * 3 % 70) + x[2][8:]   # shift counts below and past the lane width
         if mode == 32:
@@ -418,6 +538,8 @@ def states(mode, adj, rnd, taddr=0):
             struct.pack_into('<H', mem, 136, 0x27f | (s % 4) << 10)
         if adj == 'm80':
             mem[136:146] = f80(x87val(rnd, s, None))
+        if adj == 'fpinv':
+            inv_state(s, x, mem, st, top)
         if adj == 'cx':
             r[1] = (0, 1, 2, 3, 0x100000000, 0x100000001, 0xffffffff, rnd.getrandbits(64))[s % 8] & mask
         if adj == 'ind_rax':
@@ -459,7 +581,7 @@ def avx_cases(add):
         add(f'v{op} ymm1, ymm2'); add(f'v{op} xmm1, xmm2')
         if op not in ('movaps', 'movdqa', 'movapd'):
             add(f'v{op} ymm1, {y}')
-    for t in (f'vmovaps ymm1, ymmword ptr [rbx + 24]', f'vmovups {y}, ymm1', 'vmovaps ymmword ptr [rbx + 24], ymm1',
+    for t in ('vmovaps ymm1, ymmword ptr [rbx + 24]', f'vmovups {y}, ymm1', 'vmovaps ymmword ptr [rbx + 24], ymm1',
               'vmovdqu xmmword ptr [rbx + 3], xmm1', f'vlddqu ymm1, {y}', 'vmovntdq ymmword ptr [rbx + 24], ymm1',
               'vpshufd ymm1, ymm2, 0x1b', 'vpshuflw ymm1, ymm2, 0x1b', 'vpshufhw ymm1, ymm2, 0x93', f'vpshufd xmm1, {x}, 0x4e',
               'vshufps ymm1, ymm2, ymm3, 0xb1', 'vshufpd ymm1, ymm2, ymm3, 5', 'vshufpd ymm1, ymm2, ymm3, 0xa',
@@ -631,6 +753,7 @@ def main():
     work = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'cert')
     os.makedirs(work, exist_ok=True)
     rnd = random.Random(1)
+    rnd_inv = random.Random(2)
     all_cases = []   # (mode, text, undef, approx, run bytes, states, slot, taken offset)
     CODE64 = 0x7100100000   # where cert_x86 puts case k: CODE64 + 64 k (the lifted 64-bit cases use the same addresses)
     n32 = 0
@@ -655,7 +778,8 @@ def main():
             rb = run_code[64 * k:64 * k + i.size]
             if t in PLAIN_X86:   # drop the lock prefix from the bytes the x86 half runs
                 j = rb.index(0xf0); assert j < 4, t; rb = rb[:j] + rb[j + 1:]
-            all_cases.append((mode, t, undef, approx, rb, states(mode, adj, rnd), k, 0))
+            # the invalid-operation cases draw from their own generator, so adding them left every other state as it was
+            all_cases.append((mode, t, undef, approx, rb, states(mode, adj, rnd_inv if adj == 'fpinv' else rnd), k, 0))
             offs.append([0]); takens.append(0)
         for name, undef, adj, approx, (enc, T) in brs:
             k = len(offs); a = base + 64 * k

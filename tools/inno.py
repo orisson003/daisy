@@ -68,12 +68,18 @@ def main(src, out):
         q = pos; pos += 1
         try:
             dst, e = st(q - 4)
-            if not re.match(r'^\{(app|tmp|commonappdata|userappdata|userdocs|commondocs|localappdata|code:[^}]*|cf|pf|sys|win|group|autopf)[^}]*\}\\.', dst) or any(ord(c) < 32 for c in dst): continue
+            if not re.match(r'^\{(app|tmp|commonappdata|userappdata|userdocs|commondocs|localappdata|code:[^}]*|cf|pf|sys|win|autopf)[^}]*\}\\.', dst) or any(ord(c) < 32 for c in dst): continue
+            if '{cm:' in dst: continue   # a Start-menu shortcut's caption ({group}\{cm:ShowLicense}), never a file
             for _ in range(13 if ver >= (6, 5, 0) else 8 if ver >= (5, 2, 5) else 7): _s, e = st(e)   # before 5.2.5 no strong assembly name
             if ver >= (6, 5, 0): e += 4 + struct.unpack_from('<I', h1, e)[0] + 33   # 6.5 verification: allowed keys (ANSI), SHA-256, kind
             loc = struct.unpack_from('<I', h1, e + 20)[0]
+            # a real file entry goes on with attributes, an external size and a permissions index; a string that only
+            # looks like a destination ({autopf}\Greenshot is the default folder, {group}\... an icon) is followed by
+            # text there, and the location it seemed to name belonged to a real file (Greenshot lost a DLL to it)
+            attrs, ext, perm = struct.unpack_from('<IQh', h1, e + 24)
+            if attrs >= 0x10000 or ext >= 1 << 40 or not -1 <= perm < 4096: continue
         except (ValueError, struct.error, UnicodeDecodeError): continue
-        if loc < len(best): want.setdefault(loc, dst)
+        if loc < len(best) and dst not in want.setdefault(loc, []): want[loc].append(dst)   # one copy per entry: entries may share data
     if not want: die('no files found in the header')
     sl = {}; base = os.path.splitext(src)[0]
     def part(i):
@@ -85,7 +91,8 @@ def main(src, out):
                 sl[i] = (open(os.path.join(os.path.dirname(src), c[0]), 'rb').read(), 0)
         return sl[i]
     ck = {}; root = os.path.realpath(out); done = bad = 0
-    for loc, dst in sorted(want.items(), key=lambda x: (best[x[0]][0], best[x[0]][2], best[x[0]][3])):
+    for loc, dsts in sorted(want.items(), key=lambda x: (best[x[0]][0], best[x[0]][2], best[x[0]][3])):
+        dst = dsts[0]
         fs, ls, co, fo, fz, cz, dig, fl = best[loc]
         if (fs, co) not in ck:
             p, z = part(fs); d = p[z + co:]; need = cz + 4
@@ -105,9 +112,10 @@ def main(src, out):
         x = ck[(fs, co)][fo:fo + fz]
         if not ok(x, dig): x = next((y for y in (unx86(x, True), unx86(x, True, False), unx86(x, False)) if ok(y, dig)), None)
         if x is None: bad += 1; print('checksum differs:', dst); continue
-        rel = re.sub(r'^\{([a-z]+)[^}]*\}', lambda k: '' if k[1] in ('app', 'code') else '_' + k[1], dst).replace('\\', '/').lstrip('/'); t = os.path.realpath(os.path.join(root, rel))
-        if not t.startswith(root + os.sep): die('a file name leaves the folder: ' + dst)
-        os.makedirs(os.path.dirname(t), exist_ok=True); open(t, 'wb').write(x); done += 1
+        for dst in dsts:
+            rel = re.sub(r'^\{([a-z]+)[^}]*\}', lambda k: '' if k[1] in ('app', 'code') else '_' + k[1], dst).replace('\\', '/').lstrip('/'); t = os.path.realpath(os.path.join(root, rel))
+            if not t.startswith(root + os.sep): die('a file name leaves the folder: ' + dst)
+            os.makedirs(os.path.dirname(t), exist_ok=True); open(t, 'wb').write(x); done += 1
     print(f'{done} files, {bad} bad'); return 1 if bad or not done else 0
 def ok(x, dig): return {32: hashlib.sha256, 20: hashlib.sha1, 16: hashlib.md5}[len(dig)](x).digest() == dig
 if __name__ == '__main__': sys.exit(main(sys.argv[1], sys.argv[2]))
