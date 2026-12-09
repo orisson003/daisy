@@ -209,18 +209,19 @@ static void *guestThreadMain(void *arg) {
     return NULL;
 }
 
-@interface DaisyAppDelegate : UIResponder <UIApplicationDelegate>
+@interface DaisySceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) DaisyRootViewController *rootVC;
 @property(nonatomic) BOOL running;
 @end
 
-@implementation DaisyAppDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:nil];
-    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+@implementation DaisySceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    (void)session; (void)connectionOptions;
+    if (![scene isKindOfClass:[UIWindowScene class]]) return;
+    UIWindowScene *ws = (UIWindowScene *)scene;
 
-    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window = [[UIWindow alloc] initWithWindowScene:ws];
     self.rootVC = [DaisyRootViewController new];
     __weak typeof(self) weakSelf = self;
     self.rootVC.onRelaunch = ^{ [weakSelf startGame]; };
@@ -237,7 +238,6 @@ static void *guestThreadMain(void *arg) {
     }];
 
     [self startGame];
-    return YES;
 }
 
 - (void)startGame {
@@ -271,6 +271,28 @@ static void *guestThreadMain(void *arg) {
         self.rootVC.relaunchButton.hidden = NO;
     }
     pthread_attr_destroy(&attr);
+}
+@end
+
+@interface DaisyAppDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation DaisyAppDelegate
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    (void)application; (void)launchOptions;
+    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:nil];
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    return YES;
+}
+
+- (UISceneConfiguration *)application:(UIApplication *)application
+configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
+                              options:(UISceneConnectionOptions *)options {
+    (void)application; (void)options;
+    UISceneConfiguration *cfg = [[UISceneConfiguration alloc] initWithName:@"Default Configuration"
+                                                              sessionRole:connectingSceneSession.role];
+    cfg.delegateClass = DaisySceneDelegate.class;
+    return cfg;
 }
 @end
 

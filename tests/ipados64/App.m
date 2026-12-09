@@ -3,14 +3,16 @@
 extern NSString *runProbe64(void);
 extern NSString *runSignalFaultProbe64(void);
 
-@interface Probe64App : UIResponder <UIApplicationDelegate>
+@interface DaisySceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) UITextView *textView;
 @end
 
-@implementation Probe64App
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+@implementation DaisySceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    (void)session; (void)connectionOptions;
+    if (![scene isKindOfClass:[UIWindowScene class]]) return;
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     UIViewController *vc = [UIViewController new];
     vc.view.backgroundColor = UIColor.systemBackgroundColor;
 
@@ -27,6 +29,7 @@ extern NSString *runSignalFaultProbe64(void);
     cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     __weak typeof(self) weakSelf = self;
     UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
+        (void)action;
         NSString *res = runSignalFaultProbe64();
         NSLog(@"[DaisyProbe64] %@", res);
         weakSelf.textView.text = [weakSelf.textView.text stringByAppendingFormat:@"\n== 3. Signal / SEH Fault Probe ==\n%@\n", res];
@@ -54,7 +57,21 @@ extern NSString *runSignalFaultProbe64(void);
             weakSelf.textView.text = result;
         });
     });
-    return YES;
+}
+@end
+
+@interface Probe64App : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation Probe64App
+- (UISceneConfiguration *)application:(UIApplication *)application
+configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
+                              options:(UISceneConnectionOptions *)options {
+    (void)application; (void)options;
+    UISceneConfiguration *cfg = [[UISceneConfiguration alloc] initWithName:@"Default Configuration"
+                                                              sessionRole:connectingSceneSession.role];
+    cfg.delegateClass = DaisySceneDelegate.class;
+    return cfg;
 }
 @end
 

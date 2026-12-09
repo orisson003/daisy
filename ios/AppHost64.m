@@ -188,18 +188,18 @@ static void *guest64ThreadMain(void *arg) {
     return NULL;
 }
 
-@interface Daisy64AppDelegate : UIResponder <UIApplicationDelegate>
+@interface DaisySceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) Daisy64RootViewController *rootVC;
 @end
 
-@implementation Daisy64AppDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    (void)application; (void)launchOptions;
-    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:nil];
-    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+@implementation DaisySceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    (void)session; (void)connectionOptions;
+    if (![scene isKindOfClass:[UIWindowScene class]]) return;
+    UIWindowScene *ws = (UIWindowScene *)scene;
 
-    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window = [[UIWindow alloc] initWithWindowScene:ws];
     self.rootVC = [Daisy64RootViewController new];
     g_root_vc = self.rootVC;
     self.window.rootViewController = self.rootVC;
@@ -215,14 +215,38 @@ static void *guest64ThreadMain(void *arg) {
         }
     }];
 
-    pthread_t t;
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, 8 << 20);
-    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    pthread_create(&t, &at, guest64ThreadMain, NULL);
-    pthread_attr_destroy(&at);
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        pthread_t t;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setstacksize(&at, 8 << 20);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        pthread_create(&t, &at, guest64ThreadMain, NULL);
+        pthread_attr_destroy(&at);
+    });
+}
+@end
+
+@interface Daisy64AppDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation Daisy64AppDelegate
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    (void)application; (void)launchOptions;
+    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:nil];
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
     return YES;
+}
+
+- (UISceneConfiguration *)application:(UIApplication *)application
+configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
+                              options:(UISceneConnectionOptions *)options {
+    (void)application; (void)options;
+    UISceneConfiguration *cfg = [[UISceneConfiguration alloc] initWithName:@"Default Configuration"
+                                                              sessionRole:connectingSceneSession.role];
+    cfg.delegateClass = DaisySceneDelegate.class;
+    return cfg;
 }
 @end
 

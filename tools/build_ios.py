@@ -227,6 +227,17 @@ def write_info_plist(outdir, app_name, bundle_id, steam_appid):
         "CFBundleShortVersionString": "1.0",
         "CFBundleVersion": "1",
         "LSRequiresIPhoneOS": True,
+        "UIApplicationSceneManifest": {
+            "UIApplicationSupportsMultipleScenes": False,
+            "UISceneConfigurations": {
+                "UIWindowSceneSessionRoleApplication": [
+                    {
+                        "UISceneConfigurationName": "Default Configuration",
+                        "UISceneDelegateClassName": "DaisySceneDelegate",
+                    }
+                ]
+            },
+        },
         "UIApplicationSupportsIndirectInputEvents": True,
         "UIRequiresFullScreen": True,
         "UIStatusBarHidden": True,
