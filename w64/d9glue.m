@@ -1,7 +1,14 @@
 /* What the shared Direct3D 9 / DirectSound code (runtime/, built here with DAISY_W64) needs from a 64-bit program:
    method bodies by name, memory below 4 GB for its own objects, vtables of typed entry points, the window's layer. */
 #include "w64.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+typedef UIView W64NativeView;
+#else
 #import <Cocoa/Cocoa.h>
+typedef NSView W64NativeView;
+#endif
 #import <QuartzCore/QuartzCore.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
@@ -14,7 +21,7 @@
 typedef pe2_fn d9_fn;
 void *w64_native_fn(const char *dll, const char *name);
 void *w64_proc_or_missing(const char *dll, const char *name);
-NSView *w64_view(void *h);
+W64NativeView *w64_view(void *h);
 void w64_client_size(void *p, int *a, int *b);
 
 static uint64_t no_body(const uint64_t *a) { (void)a; return 0x80004001u; /* E_NOTIMPL */ }
@@ -87,14 +94,36 @@ void *com_new(uint32_t vtbl, uint32_t size) {
 }
 
 CAMetalLayer *pe2_window_layer(gp h) {
-    NSView *v = w64_view((void *)(uintptr_t)h); if (!v) return nil;
+    W64NativeView *v = w64_view((void *)(uintptr_t)h); if (!v) return nil;
     CAMetalLayer *ly = [CAMetalLayer layer];
+#if TARGET_OS_IOS
+    void (^at)(void) = ^{
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        ly.frame = v.layer.bounds; ly.opaque = YES; ly.contentsScale = UIScreen.mainScreen.scale;
+        [v.layer addSublayer:ly];
+        [CATransaction commit]; [CATransaction flush];
+        fprintf(stderr, "d3d: ios layer on %s %.0fx%.0f\n", NSStringFromClass(v.class).UTF8String, v.bounds.size.width, v.bounds.size.height); };
+#else
     void (^at)(void) = ^{ ly.frame = v.bounds; ly.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
         [CATransaction begin]; [CATransaction setDisableActions:YES]; v.wantsLayer = YES; ly.frame = v.layer.bounds; ly.opaque = YES; [v.layer addSublayer:ly]; [CATransaction commit]; [CATransaction flush];   /* on top of the window's own layer, as Direct3D 11 */
         fprintf(stderr, "d3d: layer on %s %.0fx%.0f\n", v.className.UTF8String, v.bounds.size.width, v.bounds.size.height); };
+#endif
     if (pthread_main_np()) at(); else dispatch_sync(dispatch_get_main_queue(), at);
     return ly;
 }
+#if TARGET_OS_IOS
+#import <Metal/Metal.h>
+id<MTLFence> pe2_present_fence;
+int pe2_present_surface(CAMetalLayer *ly, id<MTLTexture> src, id<MTLCommandBuffer> cb, void (*draw)(id<MTLTexture>, id<MTLTexture>)) {
+    /* On iOS/iPadOS, CAMetalLayer nextDrawable works natively and directly; return 0 so callers use the standard Metal drawable path. */
+    (void)ly; (void)src; (void)cb; (void)draw; return 0;
+}
+void pe2_layer_trace(CAMetalLayer *ly) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        fprintf(stderr, "d3d: ios layer trace: frame %.0fx%.0f drawable %.0fx%.0f hidden %d opacity %.1f\n",
+                ly.frame.size.width, ly.frame.size.height, ly.drawableSize.width, ly.drawableSize.height, ly.hidden, ly.opacity); });
+}
+#else
 /* Frames reach the window as IOSurfaces set as the layer's contents, the way the window's own drawing reaches it.
    CAMetalLayer drawables presented from a converted program were never shown (presentedTime 0 on Intel, M1 and M6)
    although the layer itself was on screen. Three surfaces in turn, so the compositor always sees a new one. */
@@ -139,7 +168,9 @@ void pe2_layer_trace(CAMetalLayer *ly) { dispatch_async(dispatch_get_main_queue(
         (void *)sup, wn ? wn.title.UTF8String : "none", wn ? (int)wn.isVisible : -1, ly.frame.size.width, ly.frame.size.height, ly.frame.origin.x, ly.frame.origin.y, ly.hidden, ly.opacity,
         ly.drawableSize.width, ly.drawableSize.height, (unsigned long)NSApp.windows.count, (void *)NSApp.keyWindow.contentView.layer, (unsigned long)NSApp.keyWindow.contentView.layer.sublayers.count, (void *)sup.contents);
     if (wn) fprintf(stderr, "d3d: window alpha %.2f opaque %d occlusion %lu, content view hidden %d alpha %.2f subviews %lu\n", wn.alphaValue, wn.isOpaque, (unsigned long)wn.occlusionState, wn.contentView.isHidden, wn.contentView.alphaValue, (unsigned long)wn.contentView.subviews.count); }); }
+#endif
 void pe2_window_size(gp h, int *cw, int *ch) { *cw = 800; *ch = 600; if (h && w64_view((void *)(uintptr_t)h)) w64_client_size((void *)(uintptr_t)h, cw, ch); if (*cw <= 0) *cw = 800; if (*ch <= 0) *ch = 600; }
+void pe2_display_size(uint32_t *w, uint32_t *h) { CGSize s = w64_screen(); if (w) *w = (uint32_t)(s.width > 0 ? s.width : 1024); if (h) *h = (uint32_t)(s.height > 0 ? s.height : 768); }
 void pe2_set_mode(gp h, int w, int hh) { (void)h; (void)w; (void)hh; }  /* fullscreen is the window's size on the Mac */
 void pe2_pump_events(void) {}            /* the program's own message loop pumps on 64-bit */
 void pe2_autoclick_frame(uint64_t f) { (void)f; }

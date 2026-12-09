@@ -1,6 +1,11 @@
 /* Sound out, sockets, shell folders, random numbers and other small Windows services for 64-bit programs. */
 #include "w64.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <Foundation/Foundation.h>
+#else
 #import <Cocoa/Cocoa.h>
+#endif
 #import <AudioToolbox/AudioToolbox.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdio.h>

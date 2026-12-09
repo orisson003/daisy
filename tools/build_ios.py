@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build a 32-bit Windows program into a native arm64 iOS / iPadOS Xcode project using DAISY.
+"""Build a 32-bit or 64-bit Windows program into a native arm64 iOS / iPadOS Xcode project using DAISY.
 
-Example:
+Example (32-bit or 64-bit auto-detected from the PE header):
   python3 tools/build_ios.py /path/to/game build/MyGame MyGame.exe --auto \\
-      --name MyGame --bundle-id local.daisy.MyGame --provision-steam
+      --name MyGame --bundle-id local.daisy.MyGame
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -39,22 +39,36 @@ RUNTIME_SKIP = {
     "main.c", "plughost.c", "steam32.c", "user32.m", "gl32.m",
     "gui32.m", "gui32_font.m", "gui32_more.m", "gui32_wapi.m", "w32glue.m",
 }
+IOS32_SKIP = {"AppHost64.m"}
+W64_SKIP = {"seh.s", "steam64.m"}
 MRC_FILES = {"d3d9_api.m", "d3d9_device.m", "d3d9_draw.m", "d3dx9.m", "ddraw.m", "wic.m", "wininet32.m"}
 IOS_FRAMEWORKS = [
     "UIKit", "Foundation", "Metal", "QuartzCore", "CoreGraphics",
     "CoreText", "ImageIO", "AVFoundation", "AudioToolbox", "Security",
 ]
+IOS64_EXTRA_FRAMEWORKS = ["GameController"]
 
 
-def xcode_env():
+def xcode_env(sdk_name="iphoneos"):
     env = dict(os.environ)
-    r = subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True, text=True, env=env)
+    r = subprocess.run(["xcrun", "--sdk", sdk_name, "--show-sdk-path"], capture_output=True, text=True, env=env)
     if r.returncode != 0 and os.path.isdir("/Applications/Xcode.app/Contents/Developer"):
         env["DEVELOPER_DIR"] = "/Applications/Xcode.app/Contents/Developer"
-        r = subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True, text=True, env=env)
+        r = subprocess.run(["xcrun", "--sdk", sdk_name, "--show-sdk-path"], capture_output=True, text=True, env=env)
     if r.returncode != 0:
-        raise SystemExit("Could not locate iOS SDK via xcrun. Install Xcode and set DEVELOPER_DIR.")
+        raise SystemExit(f"Could not locate {sdk_name} SDK via xcrun. Install Xcode and set DEVELOPER_DIR.")
     return env, r.stdout.strip()
+
+
+def is_pe64(path):
+    with open(path, "rb") as f:
+        b = f.read(4096)
+    if len(b) < 0x40 or b[:2] != b"MZ":
+        return False
+    pe = struct.unpack_from("<I", b, 0x3c)[0]
+    if pe + 26 > len(b) or b[pe:pe + 4] != b"PE\0\0":
+        return False
+    return struct.unpack_from("<H", b, pe + 24)[0] == 0x20b
 
 
 def lift_and_compile_ios(job):
@@ -205,7 +219,9 @@ def _pbx_str(s):
 
 
 def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id,
-                    sources, resources, guest_lib, runtime_dir, ios_dir):
+                    sources, resources, guest_lib, runtime_dir, ios_dir,
+                    extra_frameworks=None, extra_header_paths=None, preproc_defs=None,
+                    other_ldflags=None, supported_platforms="iphoneos", sdk_guest_libs=None):
     proj_dir = os.path.join(outdir, f"{app_name}.xcodeproj")
     os.makedirs(proj_dir, exist_ok=True)
 
@@ -245,7 +261,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
     for src_path, flags in sources:
         rel = os.path.relpath(src_path, outdir)
         ext = os.path.splitext(src_path)[1].lower()
-        ftype = "sourcecode.c.objc" if ext == ".m" else "sourcecode.c.c"
+        ftype = "sourcecode.c.objc" if ext == ".m" else ("sourcecode.asm" if ext == ".s" else "sourcecode.c.c")
         settings = f'COMPILER_FLAGS = {_pbx_str(flags)}; ' if flags else None
         add_file(rel, ftype, src_ref_ids, src_bf_ids, extra_settings=settings)
 
@@ -256,9 +272,10 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
 
     add_file("Info.plist", "text.plist.xml", res_ref_ids, None)
 
-    guest_rel = os.path.relpath(guest_lib, outdir)
-    add_file(guest_rel, "archive.ar", fw_ref_ids, fw_bf_ids)
-    for fw in IOS_FRAMEWORKS:
+    if guest_lib and not sdk_guest_libs:
+        guest_rel = os.path.relpath(guest_lib, outdir)
+        add_file(guest_rel, "archive.ar", fw_ref_ids, fw_bf_ids)
+    for fw in IOS_FRAMEWORKS + list(extra_frameworks or []):
         add_file(f"System/Library/Frameworks/{fw}.framework", "wrapper.framework",
                  fw_ref_ids, fw_bf_ids, source_tree="SDKROOT")
     add_file("usr/lib/libz.tbd", "sourcecode.text-based-dylib-definition",
@@ -279,26 +296,42 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
                 lines.append(f"\t\t\t\t{_pbx_str(k)} = {_pbx_str(str(v))};")
         return "\n".join(lines)
 
+    hdr_paths = ["$(inherited)"]
+    for hp in (extra_header_paths or []):
+        hdr_paths.append(f"$(SRCROOT)/{os.path.relpath(hp, outdir)}")
+    hdr_paths += [f"$(SRCROOT)/{rt_a64_rel}", f"$(SRCROOT)/{rt_rel}", f"$(SRCROOT)/{ios_rel}"]
+
     common_target = {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "CLANG_ENABLE_OBJC_ARC": "YES",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_DEBUG_DYLIB": "NO",
-        "GCC_PREPROCESSOR_DEFINITIONS": ["$(inherited)", "PE2_IOS_GDI=1", "DAISY_EXTERNAL_GUEST_WINDOW=1"],
-        "HEADER_SEARCH_PATHS": ["$(inherited)", f"$(SRCROOT)/{rt_rel}", f"$(SRCROOT)/{rt_a64_rel}", f"$(SRCROOT)/{ios_rel}"],
+        "GCC_PREPROCESSOR_DEFINITIONS": ["$(inherited)"] + list(
+            preproc_defs if preproc_defs is not None else ["PE2_IOS_GDI=1", "DAISY_EXTERNAL_GUEST_WINDOW=1"]
+        ),
+        "HEADER_SEARCH_PATHS": hdr_paths,
         "INFOPLIST_FILE": "Info.plist",
         "IPHONEOS_DEPLOYMENT_TARGET": min_ios,
         "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],
         "LIBRARY_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)"],
         "MARKETING_VERSION": "1.0",
-        "OTHER_LDFLAGS": ["$(inherited)", "-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"],
+        "OTHER_LDFLAGS": ["$(inherited)"] + list(
+            other_ldflags if other_ldflags is not None else ["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"]
+        ),
         "PRODUCT_BUNDLE_IDENTIFIER": bundle_id,
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SDKROOT": "iphoneos",
-        "SUPPORTED_PLATFORMS": "iphoneos",
+        "SUPPORTED_PLATFORMS": supported_platforms,
         "TARGETED_DEVICE_FAMILY": dev_fam,
     }
+    if sdk_guest_libs:
+        for sdk_key, lib_path in sdk_guest_libs.items():
+            rel_lib = os.path.relpath(lib_path, outdir)
+            common_target[f"OTHER_LDFLAGS[sdk={sdk_key}*]"] = [
+                "$(inherited)",
+                f"-Wl,-force_load,$(SRCROOT)/{rel_lib}",
+            ]
     if team_id:
         common_target["DEVELOPMENT_TEAM"] = team_id
 
@@ -487,13 +520,289 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
     return proj_dir
 
 
+def _compile_obj64(job):
+    src, obj, sdk_name, sdk_path, target_triple, dev_dir, extra_flags = job
+    env = dict(os.environ)
+    if dev_dir:
+        env["DEVELOPER_DIR"] = dev_dir
+    cmd = [
+        "xcrun", "--sdk", sdk_name, "clang",
+        "-target", target_triple, "-isysroot", sdk_path,
+        "-w", "-c", src, "-o", obj,
+    ] + extra_flags
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    return src, r.returncode, r.stderr
+
+
+def _gen_thunk64(job):
+    src, out, sdk_path, min_ios, dev_dir = job
+    env = dict(os.environ)
+    if dev_dir:
+        env["DEVELOPER_DIR"] = dev_dir
+    cc_path = subprocess.run(["xcrun", "--sdk", "iphoneos", "--find", "clang"],
+                             capture_output=True, text=True, env=env, check=True).stdout.strip()
+    env["PATH"] = os.path.dirname(cc_path) + os.pathsep + env.get("PATH", "")
+    cmd = [
+        sys.executable, "-I", "-B", os.path.join(HERE, "tools", "a64thunks.py"),
+        src, out,
+        "-target", f"arm64-apple-ios{min_ios}",
+        "-isysroot", sdk_path,
+        "-I", HERE,
+        "-I", os.path.join(HERE, "w64"),
+        "-I", os.path.join(HERE, "runtime", "arm64"),
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    return src, out, r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir):
+    from pe2mac import pe64, lift_a64
+    from anticheat import AC
+
+    print("Detected 64-bit Windows executable (PE32+ / w64).")
+    exe_path = daisy_build.find(gamedir, args.exe)
+    exe_dir = os.path.dirname(exe_path)
+    exe_base = os.path.basename(exe_path).lower()
+
+    NATIVE = ("api-ms-", "ext-ms-", "ucrtbase", "msvcrt.", "dbghelp", "d3dcompiler", "xinput", "steamclient64.dll")
+    CEF = ("libcef.dll", "chrome_elf.dll")
+
+    files = {}
+    for f in sorted(os.listdir(exe_dir)):
+        fp = os.path.join(exe_dir, f)
+        if os.path.isfile(fp) and f.lower().endswith((".exe", ".dll")):
+            files[f.lower()] = fp
+    files[exe_base] = exe_path
+
+    skip = {"steamclient64.dll", "steamclient.dll"}
+    skip |= {f for f in files if AC.search(f)}
+    order, seen, cef_out = [], set(), []
+
+    def uses_cef(f):
+        try:
+            return any(d in CEF for d, _ in pe64.PE64(files[f]).imports())
+        except Exception:
+            return False
+
+    def visit(f):
+        if f in seen or f not in files:
+            return
+        seen.add(f)
+        if f in CEF or (f != exe_base and uses_cef(f)):
+            skip.add(f)
+            cef_out.append(os.path.basename(files[f]))
+            print(f"not built (CEF/JIT): {f}", flush=True)
+            return
+        try:
+            p = pe64.PE64(files[f])
+            if not p.is64:
+                return
+        except Exception:
+            return
+        for d in sorted({d for d, _ in p.imports()}):
+            if d in files and d not in skip and not d.startswith(NATIVE):
+                visit(d)
+        order.append(f)
+
+    if args.auto or list(args.dlls) == ["--auto"]:
+        visit(exe_base)
+    else:
+        for d in args.dlls:
+            dp = daisy_build.find(gamedir, d)
+            dn = os.path.basename(dp).lower()
+            files[dn] = dp
+            visit(dn)
+        visit(exe_base)
+
+    order = [f for f in order if f != exe_base] + [exe_base]
+    print("64-bit modules:", " ".join(order))
+
+    src_dir = os.path.join(outdir, "src64")
+    thk_dir = os.path.join(outdir, "w64_thk")
+    os.makedirs(src_dir, exist_ok=True)
+    os.makedirs(thk_dir, exist_ok=True)
+
+    base = int(args.base64, 0)
+    regs = []
+    lifted_cs = []
+    asm_files = []
+
+    for i, f in enumerate(order):
+        pfx = f"m{i}"
+        path = files[f]
+        p = pe64.PE64(path)
+        b = None
+        if f != exe_base or p.base < 0x100000000:
+            b = base
+            base += (p.size + 0x2ffffff) & ~0xffffff
+        a64_dir = os.path.join(src_dir, f"{pfx}_a64")
+        os.makedirs(a64_dir, exist_ok=True)
+        pe_obj, _, lf, _ = lift_a64.lift(path, pfx + "a", a64_dir, b)
+        bad = sum(len(v) for v in lf.unimpl.values())
+        print(
+            f"{os.path.basename(path)}: base {pe_obj.base:#x}, lifted {lf.stats['instructions']} insns "
+            f"in {lf.stats['blocks']} blocks" + (f", {bad} unlifted" if bad else ""),
+            flush=True,
+        )
+        with open(os.path.join(src_dir, f"{pfx}.img"), "wb") as imf:
+            imf.write(bytes(pe_obj.img[:pe_obj.size]))
+        nm = os.path.basename(path).lower().encode("utf-8", "surrogateescape") + b"\0"
+        asm_path = os.path.join(src_dir, f"{pfx}.s")
+        with open(asm_path, "w") as sf:
+            sf.write(
+                f'.section __DATA,__a64img\n.p2align 14\n.globl _{pfx}_img\n_{pfx}_img:\n.incbin "{pfx}.img"\n'
+                f'.section __DATA,__data\n.p2align 3\n_{pfx}_slot:\n.quad 0\n'
+                f'.section __DATA,__const\n.p2align 3\n.globl _{pfx}_mod\n_{pfx}_mod:\n'
+                f'.quad {pe_obj.base:#x}, {pe_obj.size:#x}, {pe_obj.entry:#x}\n.quad _{pfx}_slot\n'
+            )
+            sf.write(".byte " + ", ".join(str(c) for c in nm) + "\n")
+        asm_files.append(asm_path)
+        lifted_cs += sorted(os.path.join(a64_dir, x) for x in os.listdir(a64_dir) if x.endswith(".c"))
+        regs.append(pfx)
+
+    mods_c = os.path.join(src_dir, "mods.c")
+    with open(mods_c, "w") as f:
+        f.write('#include "w64/w64.h"\n')
+        f.write("const char *const app_standins[] = {" + "".join(f'"{x}", ' for x in cef_out if x.lower() not in CEF) + "0};\n")
+        for r in regs:
+            f.write(f"extern const w64_mod {r}_mod;\n")
+        f.write("const w64_mod *const app_mods[] = {" + ", ".join(f"&{r}_mod" for r in regs) + ", 0};\n")
+        f.write("const void *const app_late[] = {0};\n")
+        f.write("typedef struct { const w64_mod *m; const void *code; const uint8_t *img; } a64_reg;\n")
+        for r in regs:
+            f.write(f"extern const char {r}a_mod[]; extern const uint8_t {r}_img[];\n")
+        f.write("const a64_reg app_a64[] = {" + ", ".join(f"{{&{r}_mod, {r}a_mod, {r}_img}}" for r in regs) + ", {0}};\n")
+
+    mark_a = os.path.join(src_dir, "mark_a.c")
+    mark_z = os.path.join(src_dir, "mark_z.c")
+    with open(mark_a, "w") as f:
+        f.write('__attribute__((used, aligned(16))) void a64lift_begin(void) { __asm__ volatile("nop"); }\n')
+    with open(mark_z, "w") as f:
+        f.write('__attribute__((used, aligned(16))) void a64lift_end(void) { __asm__ volatile("nop"); }\n')
+
+    sub_rel = os.path.relpath(exe_dir, gamedir)
+    sub_rel = "" if sub_rel == "." else sub_rel.replace(os.sep, "/")
+    cfg_c = os.path.join(src_dir, "ios_app64_config.c")
+    with open(cfg_c, "w") as f:
+        f.write(f'const char *daisy64_ios_app_name = "{app_name}";\n')
+        f.write(f'const char *daisy64_ios_sub = "{sub_rel}";\n')
+        f.write(f'const char *daisy64_ios_args = "{args.args}";\n')
+        f.write(f"int w64_offline = {1 if args.offline else 0};\n")
+
+    # Generate iOS Arm64 thunks for all w64 runtime files (except a64glue.c, seh.s, steam64.m).
+    _, ios_sdk_path = xcode_env("iphoneos")
+    w64_dir = os.path.join(HERE, "w64")
+    thk_jobs = []
+    for f in sorted(os.listdir(w64_dir)):
+        if not f.endswith((".c", ".m")) or f in W64_SKIP or f == "a64glue.c":
+            continue
+        stem, ext = os.path.splitext(f)
+        thk_jobs.append((os.path.join(w64_dir, f), os.path.join(thk_dir, f"{stem}.a64{ext}"), ios_sdk_path, args.min_ios, dev_dir))
+
+    workers = max(1, min(len(thk_jobs), os.cpu_count() or 4))
+    thk_outputs = []
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for src, out, rc, so, se in ex.map(_gen_thunk64, thk_jobs):
+            if rc:
+                raise SystemExit(f"a64thunks failed on {src}:\n{so}\n{se}")
+            thk_outputs.append(out)
+    print(f"Generated iOS Arm64 thunks for {len(thk_outputs)} w64 runtime files.", flush=True)
+
+    # Compile lifted guest code + image embeds into static archive(s) per selected SDK.
+    sdk_modes = ["iphoneos", "iphonesimulator"] if args.sdk == "both" else [args.sdk]
+    sdk_guest_libs = {}
+    for sdk_name in sdk_modes:
+        s_env, s_path = xcode_env(sdk_name)
+        triple = f"arm64-apple-ios{args.min_ios}" + ("-simulator" if sdk_name == "iphonesimulator" else "")
+        obj_dir = os.path.join(outdir, f"obj64_{sdk_name}")
+        os.makedirs(obj_dir, exist_ok=True)
+        c_inc = ["-I", HERE, "-I", w64_dir, "-I", os.path.join(HERE, "runtime", "arm64")]
+
+        compile_jobs = []
+        lifted_objs = []
+        for idx, c in enumerate([mark_a] + lifted_cs + [mark_z]):
+            obj = os.path.join(obj_dir, f"lift_{idx:05d}.o")
+            compile_jobs.append((c, obj, sdk_name, s_path, triple, dev_dir, ["-O2", "-fno-strict-aliasing"] + c_inc))
+            lifted_objs.append(obj)
+        extra_objs = []
+        for s in asm_files:
+            obj = os.path.join(obj_dir, os.path.basename(s) + ".o")
+            compile_jobs.append((s, obj, sdk_name, s_path, triple, dev_dir, [f"-Wa,-I{src_dir}"]))
+            extra_objs.append(obj)
+        mods_o = os.path.join(obj_dir, "mods.o")
+        compile_jobs.append((mods_c, mods_o, sdk_name, s_path, triple, dev_dir, ["-O1"] + c_inc))
+        extra_objs.append(mods_o)
+
+        cworkers = max(1, min(len(compile_jobs), os.cpu_count() or 4))
+        with ProcessPoolExecutor(max_workers=cworkers) as ex:
+            for src, rc, se in ex.map(_compile_obj64, compile_jobs):
+                if rc:
+                    raise SystemExit(f"Compile failed ({sdk_name}) for {src}:\n{se[:3000]}")
+
+        # Combine mark_a + lifted_objs + mark_z with `ld -r` so a64lift_begin..a64lift_end stay contiguous.
+        lifted_combined = os.path.join(obj_dir, "lifted_all.o")
+        subprocess.run(
+            ["xcrun", "--sdk", sdk_name, "clang", "-target", triple, "-isysroot", s_path,
+             "-r", "-nostdlib", "-o", lifted_combined] + lifted_objs,
+            check=True, env=s_env,
+        )
+        lib_name = f"lib{app_name}Guest64-{sdk_name}.a" if len(sdk_modes) > 1 else f"lib{app_name}Guest64.a"
+        guest_lib = os.path.join(outdir, lib_name)
+        if os.path.exists(guest_lib):
+            os.remove(guest_lib)
+        subprocess.run(
+            ["xcrun", "--sdk", sdk_name, "libtool", "-static", "-o", guest_lib, lifted_combined] + extra_objs,
+            check=True, env=s_env,
+        )
+        sdk_guest_libs[sdk_name] = guest_lib
+        print(f"Archived 64-bit guest code ({sdk_name}): {guest_lib}", flush=True)
+
+    write_info_plist(outdir, app_name, bundle_id, 0)
+
+    data_link = os.path.join(outdir, "data")
+    if os.path.islink(data_link):
+        os.unlink(data_link)
+    if not os.path.exists(data_link):
+        os.symlink(gamedir, data_link)
+    resources = [(data_link, True)]
+
+    rt_dir = os.path.join(HERE, "runtime")
+    ios_dir = os.path.join(HERE, "ios")
+    sources = [
+        (cfg_c, ""),
+        (os.path.join(w64_dir, "a64glue.c"), "-O2 -w"),
+        (os.path.join(ios_dir, "AppHost64.m"), ""),
+    ]
+    for p in thk_outputs:
+        flags = "-fno-objc-arc -w" if p.endswith(".m") else "-w"
+        sources.append((p, flags))
+
+    supported = "iphoneos iphonesimulator" if args.sdk in ("both", "iphonesimulator") else "iphoneos"
+    single_lib = None if len(sdk_guest_libs) > 1 else next(iter(sdk_guest_libs.values()))
+    proj_dir = write_xcodeproj(
+        outdir, app_name, bundle_id, args.min_ios, args.device_family, args.team_id,
+        sources, resources, single_lib, rt_dir, ios_dir,
+        extra_frameworks=IOS64_EXTRA_FRAMEWORKS,
+        extra_header_paths=[HERE, w64_dir],
+        preproc_defs=[],
+        other_ldflags=([] if len(sdk_guest_libs) > 1 else [f"-Wl,-force_load,$(SRCROOT)/{os.path.relpath(single_lib, outdir)}"]),
+        supported_platforms=supported,
+        sdk_guest_libs=(sdk_guest_libs if len(sdk_guest_libs) > 1 else None),
+    )
+    print(f"Generated 64-bit Xcode project: {proj_dir}")
+    if "iphonesimulator" in sdk_modes:
+        print(f"Next: open {proj_dir} in Xcode (choose iPad Simulator or a paired iPad) and press Run.")
+    else:
+        print(f"Next: open {proj_dir} in Xcode (select your Development Team & iPad) and press Run.")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("gamedir", help="Directory containing the 32-bit Windows game and its assets")
+    p.add_argument("gamedir", help="Directory containing the Windows program (32-bit or 64-bit) and its assets")
     p.add_argument("outdir", help="Output build directory for lifted objects and generated .xcodeproj")
-    p.add_argument("exe", help="Main 32-bit Windows executable filename inside gamedir")
+    p.add_argument("exe", help="Main Windows executable filename inside gamedir")
     p.add_argument("dlls", nargs="*", help="Additional DLLs to lift, or --auto to discover automatically")
-    p.add_argument("--auto", action="store_true", help="Automatically discover dependent 32-bit DLLs")
+    p.add_argument("--auto", action="store_true", help="Automatically discover dependent DLLs")
     p.add_argument("--name", help="iOS app display / target name (default: stem of exe)")
     p.add_argument("--bundle-id", help="iOS bundle identifier (default: local.daisy.<name>)")
     p.add_argument("--team-id", default="", help="Optional Apple Developer Team ID for automatic signing")
@@ -503,6 +812,11 @@ def main():
     p.add_argument("--movies-dir", help="Optional folder of pre-transcoded MP4 cutscenes to bundle")
     p.add_argument("--min-ios", default="18.0", help="Minimum iOS / iPadOS deployment target (default: 18.0)")
     p.add_argument("--device-family", choices=["ipad", "universal"], default="ipad")
+    p.add_argument("--sdk", choices=["iphoneos", "iphonesimulator", "both"], default="iphoneos",
+                   help="Target SDK for 64-bit builds (default: iphoneos; use 'both' or 'iphonesimulator' for iPad Simulator)")
+    p.add_argument("--base64", default="0x10000000000", help="Base virtual address for relocated 64-bit modules (default: 0x10000000000)")
+    p.add_argument("--args", default="", help="Optional comma-separated command-line arguments for 64-bit programs")
+    p.add_argument("--offline", action="store_true", help="Disable outbound network access for 64-bit programs")
     args = p.parse_args()
 
     gamedir = os.path.abspath(args.gamedir)
@@ -511,9 +825,14 @@ def main():
     app_name = args.name or re.sub(r"[^A-Za-z0-9]", "", os.path.splitext(os.path.basename(args.exe))[0]) or "DaisyGame"
     bundle_id = args.bundle_id or f"local.daisy.{app_name}"
 
-    env, sdk = xcode_env()
+    env, sdk = xcode_env("iphoneos")
     dev_dir = env.get("DEVELOPER_DIR", "")
     print(f"Using iOS SDK: {sdk}")
+
+    exe_path = daisy_build.find(gamedir, args.exe)
+    if is_pe64(exe_path):
+        build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir)
+        return
 
     dlls = list(args.dlls)
     optional = set()
@@ -616,7 +935,7 @@ def main():
         sources.append((os.path.join(rt_dir, f), flags))
     sources.append((os.path.join(rt_dir, "arm64", "glue.c"), "-O2 -w"))
     for f in sorted(os.listdir(ios_dir)):
-        if f.endswith((".c", ".m")):
+        if f.endswith((".c", ".m")) and f not in IOS32_SKIP:
             flags = "-O2" if f == "gdi_uikit.m" else ""
             sources.append((os.path.join(ios_dir, f), flags))
 

@@ -1,6 +1,15 @@
 /* Windows, messages, keyboard, mouse and raw input of 64-bit programs, on Cocoa. The program's main thread is the Mac main thread. */
 #include "w64.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+typedef UIView W64HostWin;
+extern UIView *w64_ios_host_view(void);
+extern UIViewController *w64_ios_root_vc(void);
+#else
 #import <Cocoa/Cocoa.h>
+typedef NSWindow W64HostWin;
+#endif
 #import <QuartzCore/QuartzCore.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +18,7 @@
 typedef WINAPI64 int64_t (*wndproc)(void *, uint32_t, uint64_t, int64_t);
 typedef struct { void *h; uint32_t m, pad; uint64_t w; int64_t l; uint32_t t; int32_t x, y; } msg64;
 typedef struct { int min, max, page, pos, track, drag; } sbar; struct gobj; struct gdc;
-typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; int lcw, lch, lcset;   /* lc*: the client size the last WM_SIZE said */ uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold; } w64win;
+typedef struct w64win { uint32_t magic; W64HostWin *win; wndproc proc; int lcw, lch, lcset;   /* lc*: the client size the last WM_SIZE said */ uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold; } w64win;
 #define NWIN 8192
 #include <wctype.h>
 #include <ctype.h>
@@ -31,6 +40,141 @@ static void drain(void) { uint32_t me = self(); for (;;) { pthread_mutex_lock(&g
 static void qwait(int ms) { struct timespec ts = {0, ms * 1000000}; pthread_cond_timedwait_relative_np(&g_qc, &g_m, &ts); }
 static int64_t wsend(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { if (!w || !w->proc) return 0; uint32_t me = self(); if (!w->tid || w->tid == me) return WCALL(w->proc, w, m, wp, lp); if (!me) { postt(w->tid, w, m, wp, lp); return 0; }
     sreq q = {0, w, m, wp, lp}; pthread_mutex_lock(&g_m); sreq **p = &g_sr; while (*p) p = &(*p)->next; *p = &q; pthread_cond_broadcast(&g_qc); while (!q.done) { pthread_mutex_unlock(&g_m); drain(); pthread_mutex_lock(&g_m); if (!q.done) qwait(10); } pthread_mutex_unlock(&g_m); return q.res; }
+#if TARGET_OS_IOS
+static int g_app; static unichar g_chars; static uint16_t g_typed[128];
+static int g_clip, g_letgo, g_cursor_hidden; static volatile int g_owned = 1;
+static void mouse_apply(void) {}
+/* Mac key code -> {virtual key, scan code}; scan bit 0x100 = extended */
+static const uint16_t km[128][2] = {[0]={'A',0x1e},[1]={'S',0x1f},[2]={'D',0x20},[3]={'F',0x21},[4]={'H',0x23},[5]={'G',0x22},[6]={'Z',0x2c},[7]={'X',0x2d},[8]={'C',0x2e},[9]={'V',0x2f},[11]={'B',0x30},[12]={'Q',0x10},[13]={'W',0x11},[14]={'E',0x12},[15]={'R',0x13},[16]={'Y',0x15},[17]={'T',0x14},[18]={'1',2},[19]={'2',3},[20]={'3',4},[21]={'4',5},[22]={'6',7},[23]={'5',6},[24]={0xbb,0xd},[25]={'9',0xa},[26]={'7',8},[27]={0xbd,0xc},[28]={'8',9},[29]={'0',0xb},[30]={0xdd,0x1b},[31]={'O',0x18},[32]={'U',0x16},[33]={0xdb,0x1a},[34]={'I',0x17},[35]={'P',0x19},[36]={0xd,0x1c},[37]={'L',0x26},[38]={'J',0x24},[39]={0xde,0x28},[40]={'K',0x25},[41]={0xba,0x27},[42]={0xdc,0x2b},[43]={0xbc,0x33},[44]={0xbf,0x35},[45]={'N',0x31},[46]={'M',0x32},[47]={0xbe,0x34},[48]={9,0xf},[49]={0x20,0x39},[50]={0xc0,0x29},[51]={8,0xe},[53]={0x1b,1},[54]={0x5c,0x15c},[55]={0x5b,0x15b},[56]={0xa0,0x2a},[57]={0x14,0x3a},[58]={0xa4,0x38},[59]={0xa2,0x1d},[60]={0xa1,0x36},[61]={0xa5,0x138},[62]={0xa3,0x11d},[65]={0x6e,0x53},[67]={0x6a,0x37},[69]={0x6b,0x4e},[75]={0x6f,0x135},[76]={0xd,0x11c},[78]={0x6d,0x4a},[82]={0x60,0x52},[83]={0x61,0x4f},[84]={0x62,0x50},[85]={0x63,0x51},[86]={0x64,0x4b},[87]={0x65,0x4c},[88]={0x66,0x4d},[89]={0x67,0x47},[91]={0x68,0x48},[92]={0x69,0x49},[96]={0x74,0x3f},[97]={0x75,0x40},[98]={0x76,0x41},[99]={0x72,0x3d},[100]={0x77,0x42},[101]={0x78,0x43},[103]={0x7a,0x57},[109]={0x79,0x44},[111]={0x7b,0x58},[114]={0x2d,0x152},[115]={0x24,0x147},[116]={0x21,0x149},[117]={0x2e,0x153},[118]={0x73,0x3e},[119]={0x23,0x14f},[120]={0x71,0x3c},[121]={0x22,0x151},[122]={0x70,0x3b},[123]={0x25,0x14b},[124]={0x27,0x14d},[125]={0x28,0x150},[126]={0x26,0x148}};
+static void rawpush(int kind, int dx, int dy, uint32_t btn, uint32_t wheel, uint32_t vk, uint32_t sc, int up) { if (!(g_raw & (kind ? 2 : 1))) return; uint32_t i = g_rawn++ % 256; g_rawq[i].kind = kind; g_rawq[i].dx = dx; g_rawq[i].dy = dy; g_rawq[i].btn = btn; g_rawq[i].wheel = wheel; g_rawq[i].vk = vk; g_rawq[i].scan = sc; g_rawq[i].up = up; post(g_focus, 0xff, 0, 0x1000 + i); }
+void (*w64_input_tap)(int kind, int a, int b);
+static uint8_t g_code[256];
+static void keyev(w64win *w, int code, int down, int rep) { uint32_t vk = km[code & 127][0], sc = km[code & 127][1]; if (!vk) return; if (w64_input_tap) w64_input_tap(0, (int)((sc & 0xff) | (sc > 0xff ? 0x80 : 0)), down); g_code[vk & 255] = code & 127; uint32_t g = vk >= 0xa0 && vk <= 0xa1 ? 0x10 : vk >= 0xa2 && vk <= 0xa3 ? 0x11 : vk >= 0xa4 && vk <= 0xa5 ? 0x12 : vk; g_key[vk] = g_key[g] = down ? 0x80 : 0; int sys = g == 0x12 || (g_key[0x12] && g != 0x11); rawpush(1, 0, 0, 0, 0, g, sc, !down); post(w, (sys ? 0x104 : 0x100) + !down, g, 1 | (int64_t)(sc & 0xff) << 16 | (int64_t)(sc >> 8) << 24 | (rep ? 1ll << 30 : 0) | (down ? 0 : 3ll << 30)); }
+static void mouse(w64win *w, uint32_t m, int vk, int down, uint32_t rbtn, uint64_t extra) { if (vk) g_key[vk] = down ? 0x80 : 0; if (vk && w64_input_tap) w64_input_tap(1, vk == 1 ? 0 : vk == 2 ? 1 : 2, down); uint64_t k = (g_key[1] ? 1 : 0) | (g_key[2] ? 2 : 0) | (g_key[0x10] ? 4 : 0) | (g_key[0x11] ? 8 : 0) | (g_key[4] ? 16 : 0); post(w, m, k | extra, ((int64_t)(int)g_my & 0xffff) << 16 | ((int)g_mx & 0xffff)); if (rbtn) rawpush(0, 0, 0, rbtn, (uint32_t)(extra >> 16), 0, 0, 0); }
+static void poschanged(w64win *w) { uint8_t b[40] = {0}; memcpy(b, &w, 8); int32_t v[5] = {w->rx, w->ry, w->rw, w->rh, 3}; memcpy(b + 16, v, 20); wsend(w, 0x47, 0, (int64_t)b); }
+
+static int hid_to_mac(UIKeyboardHIDUsage u) {
+    switch (u) {
+    case UIKeyboardHIDUsageKeyboardA: return 0; case UIKeyboardHIDUsageKeyboardS: return 1; case UIKeyboardHIDUsageKeyboardD: return 2;
+    case UIKeyboardHIDUsageKeyboardF: return 3; case UIKeyboardHIDUsageKeyboardH: return 4; case UIKeyboardHIDUsageKeyboardG: return 5;
+    case UIKeyboardHIDUsageKeyboardZ: return 6; case UIKeyboardHIDUsageKeyboardX: return 7; case UIKeyboardHIDUsageKeyboardC: return 8;
+    case UIKeyboardHIDUsageKeyboardV: return 9; case UIKeyboardHIDUsageKeyboardB: return 11; case UIKeyboardHIDUsageKeyboardQ: return 12;
+    case UIKeyboardHIDUsageKeyboardW: return 13; case UIKeyboardHIDUsageKeyboardE: return 14; case UIKeyboardHIDUsageKeyboardR: return 15;
+    case UIKeyboardHIDUsageKeyboardY: return 16; case UIKeyboardHIDUsageKeyboardT: return 17; case UIKeyboardHIDUsageKeyboard1: return 18;
+    case UIKeyboardHIDUsageKeyboard2: return 19; case UIKeyboardHIDUsageKeyboard3: return 20; case UIKeyboardHIDUsageKeyboard4: return 21;
+    case UIKeyboardHIDUsageKeyboard6: return 22; case UIKeyboardHIDUsageKeyboard5: return 23; case UIKeyboardHIDUsageKeyboardEqualSign: return 24;
+    case UIKeyboardHIDUsageKeyboard9: return 25; case UIKeyboardHIDUsageKeyboard7: return 26; case UIKeyboardHIDUsageKeyboardHyphen: return 27;
+    case UIKeyboardHIDUsageKeyboard8: return 28; case UIKeyboardHIDUsageKeyboard0: return 29; case UIKeyboardHIDUsageKeyboardCloseBracket: return 30;
+    case UIKeyboardHIDUsageKeyboardO: return 31; case UIKeyboardHIDUsageKeyboardU: return 32; case UIKeyboardHIDUsageKeyboardOpenBracket: return 33;
+    case UIKeyboardHIDUsageKeyboardI: return 34; case UIKeyboardHIDUsageKeyboardP: return 35; case UIKeyboardHIDUsageKeyboardReturnOrEnter: return 36;
+    case UIKeyboardHIDUsageKeyboardL: return 37; case UIKeyboardHIDUsageKeyboardJ: return 38; case UIKeyboardHIDUsageKeyboardQuote: return 39;
+    case UIKeyboardHIDUsageKeyboardK: return 40; case UIKeyboardHIDUsageKeyboardSemicolon: return 41; case UIKeyboardHIDUsageKeyboardBackslash: return 42;
+    case UIKeyboardHIDUsageKeyboardComma: return 43; case UIKeyboardHIDUsageKeyboardSlash: return 44; case UIKeyboardHIDUsageKeyboardN: return 45;
+    case UIKeyboardHIDUsageKeyboardM: return 46; case UIKeyboardHIDUsageKeyboardPeriod: return 47; case UIKeyboardHIDUsageKeyboardTab: return 48;
+    case UIKeyboardHIDUsageKeyboardSpacebar: return 49; case UIKeyboardHIDUsageKeyboardGraveAccentAndTilde: return 50; case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: return 51;
+    case UIKeyboardHIDUsageKeyboardEscape: return 53; case UIKeyboardHIDUsageKeyboardLeftShift: return 56; case UIKeyboardHIDUsageKeyboardCapsLock: return 57;
+    case UIKeyboardHIDUsageKeyboardLeftAlt: return 58; case UIKeyboardHIDUsageKeyboardLeftControl: return 59; case UIKeyboardHIDUsageKeyboardRightShift: return 60;
+    case UIKeyboardHIDUsageKeyboardRightAlt: return 61; case UIKeyboardHIDUsageKeyboardRightControl: return 62;
+    case UIKeyboardHIDUsageKeyboardF1: return 122; case UIKeyboardHIDUsageKeyboardF2: return 120; case UIKeyboardHIDUsageKeyboardF3: return 99;
+    case UIKeyboardHIDUsageKeyboardF4: return 118; case UIKeyboardHIDUsageKeyboardF5: return 96; case UIKeyboardHIDUsageKeyboardF6: return 97;
+    case UIKeyboardHIDUsageKeyboardF7: return 98; case UIKeyboardHIDUsageKeyboardF8: return 100; case UIKeyboardHIDUsageKeyboardF9: return 101;
+    case UIKeyboardHIDUsageKeyboardF10: return 109; case UIKeyboardHIDUsageKeyboardF11: return 103; case UIKeyboardHIDUsageKeyboardF12: return 111;
+    case UIKeyboardHIDUsageKeyboardHome: return 115; case UIKeyboardHIDUsageKeyboardPageUp: return 116; case UIKeyboardHIDUsageKeyboardDeleteForward: return 117;
+    case UIKeyboardHIDUsageKeyboardEnd: return 119; case UIKeyboardHIDUsageKeyboardPageDown: return 121;
+    case UIKeyboardHIDUsageKeyboardLeftArrow: return 123; case UIKeyboardHIDUsageKeyboardRightArrow: return 124;
+    case UIKeyboardHIDUsageKeyboardDownArrow: return 125; case UIKeyboardHIDUsageKeyboardUpArrow: return 126;
+    default: return -1;
+    }
+}
+
+void w64_ios_handle_presses(NSSet<UIPress *> *presses, BOOL down) {
+    w64win *w = g_focus;
+    if (!w) for (int i = g_nw - 1; i >= 0; i--) if (g_w[i] && !g_w[i]->parent && g_w[i]->shown) { w = g_w[i]; break; }
+    if (!w) return;
+    for (UIPress *p in presses) {
+        UIKey *k = p.key; if (!k) continue;
+        int mc = hid_to_mac(k.keyCode); if (mc < 0) continue;
+        if (down && k.characters.length) {
+            unichar ch = [k.characters characterAtIndex:0];
+            g_typed[mc & 127] = (ch >= 32 && ch < 0xf700 && ch != 127) ? (uint16_t)ch : 0;
+        }
+        keyev(w, mc, down ? 1 : 0, 0);
+    }
+}
+
+@interface W64View : UIView { @public w64win *w; int rightDown; CGPoint lastPt; int hasLast; }
+- (void)setupGestures;
+@end
+@implementation W64View
+- (void)setupGestures {
+    UIHoverGestureRecognizer *hv = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(onHover:)];
+    [self addGestureRecognizer:hv]; [hv release];
+    UIPanGestureRecognizer *sc = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onScroll:)];
+    sc.allowedScrollTypesMask = UIScrollTypeMaskAll;
+    sc.minimumNumberOfTouches = 2; sc.maximumNumberOfTouches = 2;
+    [self addGestureRecognizer:sc]; [sc release];
+}
+- (CGPoint)mapPoint:(CGPoint)p {
+    if (!w) return p;
+    CGSize b = self.bounds.size;
+    double gx = b.width > 0 ? p.x * (double)(w->rw > 0 ? w->rw : b.width) / b.width : p.x;
+    double gy = b.height > 0 ? p.y * (double)(w->rh > 0 ? w->rh : b.height) / b.height : p.y;
+    return CGPointMake(gx, gy);
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    for (CALayer *sub in self.layer.sublayers) {
+        if ([sub isKindOfClass:[CAMetalLayer class]]) sub.frame = self.layer.bounds;
+    }
+    if (w && self.bounds.size.width > 0 && self.bounds.size.height > 0 && !w->owner) {
+        int nw = (int)self.bounds.size.width, nh = (int)self.bounds.size.height;
+        if (nw != w->rw || nh != w->rh) {
+            post(w, 0x7fe1, 0, (int64_t)((uint64_t)(uint32_t)nw << 32 | (uint32_t)nh));
+        }
+    }
+}
+- (void)onHover:(UIHoverGestureRecognizer *)gr {
+    if (!w) return;
+    CGPoint p = [self mapPoint:[gr locationInView:self]];
+    int dx = hasLast ? (int)(p.x - lastPt.x) : 0, dy = hasLast ? (int)(p.y - lastPt.y) : 0;
+    lastPt = p; hasLast = 1; g_mx = p.x; g_my = p.y;
+    if (dx || dy) { rawpush(0, dx, dy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, dx, dy); }
+    mouse(w, 0x200, 0, 0, 0, 0);
+}
+- (void)onScroll:(UIPanGestureRecognizer *)gr {
+    if (!w || gr.state != UIGestureRecognizerStateChanged) return;
+    CGPoint t = [gr translationInView:self]; [gr setTranslation:CGPointZero inView:self];
+    int d = (int)(t.y * 4.0);
+    if (d) { mouse(w, 0x20a, 0, 0, 0x400, (uint64_t)(uint16_t)d << 16); if (w64_input_tap) w64_input_tap(3, d, 0); }
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!w) return;
+    UITouch *t = touches.anyObject; if (!t) return;
+    CGPoint p = [self mapPoint:[t locationInView:self]];
+    g_mx = p.x; g_my = p.y; lastPt = p; hasLast = 1;
+    if (event.allTouches.count >= 2) { rightDown = 1; mouse(w, 0x204, 2, 1, 4, 0); }
+    else { rightDown = 0; mouse(w, t.tapCount >= 2 ? 0x203 : 0x201, 1, 1, 1, 0); }
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event; if (!w) return;
+    UITouch *t = touches.anyObject; if (!t) return;
+    CGPoint p = [self mapPoint:[t locationInView:self]];
+    int dx = hasLast ? (int)(p.x - lastPt.x) : 0, dy = hasLast ? (int)(p.y - lastPt.y) : 0;
+    lastPt = p; hasLast = 1; g_mx = p.x; g_my = p.y;
+    if (dx || dy) { rawpush(0, dx, dy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, dx, dy); }
+    mouse(w, 0x200, 0, 0, 0, 0);
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event; if (!w) return;
+    UITouch *t = touches.anyObject;
+    if (t) { CGPoint p = [self mapPoint:[t locationInView:self]]; g_mx = p.x; g_my = p.y; }
+    if (rightDown) { rightDown = 0; mouse(w, 0x205, 2, 0, 8, 0); }
+    else mouse(w, 0x202, 1, 0, 2, 0);
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self touchesEnded:touches withEvent:event]; }
+@end
+void w64_main_loop(void) { for (;;) @autoreleasepool { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, true); [CATransaction flush]; } }
+#else
 @interface W64View : NSView @end
 @implementation W64View
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -107,6 +251,7 @@ static void events(int wait) {
    events and may never sleep, so it flushes them itself. Without it a Metal layer added for a game never reached the
    screen and every frame presented into it was dropped (presentedTime 0). */
 void w64_main_loop(void) { for (;;) @autoreleasepool { if (g_app) events(1); else CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, true); [CATransaction flush]; } }
+#endif
 static void plug_wait_hook(void);   /* plugwin.h */
 static void pump(int wait) { drain(); if (wait) { pthread_mutex_lock(&g_m); qwait(10); pthread_mutex_unlock(&g_m); plug_wait_hook(); drain(); } }
 typedef struct { w64win *w; uint64_t id; uint32_t ms, tid; uint64_t due; void *f; } tmr; static tmr g_tm[256]; static uint64_t g_tid = 1000;
@@ -147,8 +292,13 @@ U(PostQuitMessage, void, int c) { g_quit_t = self(); g_quit = c; }
 U(GetAsyncKeyState, int16_t, int k) { pump(0); return g_key[k & 255] ? (int16_t)0x8000 : 0; }
 U(GetKeyState, int16_t, int k) { return g_key[k & 255] ? (int16_t)0x8000 : 0; }
 U(GetKeyboardState, int, uint8_t *o) { memcpy(o, g_key, 256); return 1; }
+#if TARGET_OS_IOS
+U(GetCursorPos, int, int32_t *p) { p[0] = (int32_t)g_mx; p[1] = (int32_t)g_my; return 1; }
+U(SetCursorPos, int, int x, int y) { g_mx = x; g_my = y; return 1; }
+#else
 U(GetCursorPos, int, int32_t *p) { NSPoint m = [NSEvent mouseLocation]; p[0] = m.x; p[1] = w64_screen().height - m.y; return 1; }
 U(SetCursorPos, int, int x, int y) { { static int n; if (getenv("W64_TRACE") && n++ < 3) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (!g_owned) return 1; CGWarpMouseCursorPosition(CGPointMake(x, y)); return 1; }
+#endif
 U(ShowCursor, int, int s) { static int c; c += s ? 1 : -1; int h = c < 0; if (h != g_hide) { g_hide = h; on_main(^{ mouse_apply(); }); } return c; }
 U(ClipCursor, int, const int32_t *r) { int k = r != 0; if (k != g_clip) { g_clip = k; on_main(^{ mouse_apply(); }); } return 1; }
 U(GetDesktopWindow, void *, void) { return &g_desk; }
@@ -156,7 +306,7 @@ U(GetDesktopWindow, void *, void) { return &g_desk; }
    (AdjustWindowRect adds nothing), so a program sizing its window from them gets the client size it asked for. Every
    other size was 0 too, and Qt sized its tray icon from SM_CXSMICON: a 0x0 icon, so the tray icon was never added. */
 U(GetSystemMetrics, int, int i) {
-    NSSize s = w64_screen();
+    CGSize s = w64_screen();
     switch (i) {
     case 0: case 16: case 78: return s.width;                         /* screen, full-screen client, virtual screen */
     case 1: case 17: case 79: return s.height;
@@ -234,7 +384,11 @@ U(AttachThreadInput, int, uint32_t a, uint32_t b, int c) { return 1; }
 U(GetMessageTime, int, void) { return (int)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
 U(GetMessageExtraInfo, int64_t, void) { return 0; }
 U(GetDoubleClickTime, uint32_t, void) { return 500; }
+#if TARGET_OS_IOS
+U(GetClipboardSequenceNumber, uint32_t, void) { return (uint32_t)pb_change_count(); }
+#else
 U(GetClipboardSequenceNumber, uint32_t, void) { return (uint32_t)[NSPasteboard generalPasteboard].changeCount; }
+#endif
 U(SetTimer, uint64_t, w64win *w, uint64_t i, uint32_t ms, void *f) { pthread_mutex_lock(&g_m); int k = -1; for (int j = 0; j < 256; j++) { if (g_tm[j].ms && w && g_tm[j].w == w && g_tm[j].id == i) { k = j; break; } if (!g_tm[j].ms && k < 0) k = j; } if (k < 0) { pthread_mutex_unlock(&g_m); return 0; } if (!w) i = ++g_tid; if (ms < 10) ms = 10; g_tm[k].w = w; g_tm[k].id = i; g_tm[k].tid = w ? w->tid : self(); g_tm[k].f = f; g_tm[k].due = nowms() + ms; g_tm[k].ms = ms; pthread_mutex_unlock(&g_m); return i ? i : 1; }
 /* Qt's window timers (Qt 6 imports it directly): answering 0 left every QTimer unarmed, so Audacity's start-up
    waited in an idle event loop. The tolerance only lets Windows batch wakeups; a plain timer keeps the period. */
@@ -252,7 +406,11 @@ U(UnhookWindowsHookEx, int, void *h) { uintptr_t k = (uintptr_t)h - 0x4b00; if (
 U(CallNextHookEx, int64_t, void *h, int c, uint64_t w, int64_t l) { return 0; }
 U(GetRawInputDeviceList, uint32_t, void *l, uint32_t *n, uint32_t s) { *n = 0; return 0; }
 U(DestroyCursor, int, void *i) { return 1; }
+#if TARGET_OS_IOS
+U(SetLayeredWindowAttributes, int, w64win *w, uint32_t c, uint8_t a, uint32_t f) { if ((f & 2) && w && w->win) on_main(^{ w->win.alpha = a / 255.0; }); return 1; }
+#else
 U(SetLayeredWindowAttributes, int, w64win *w, uint32_t c, uint8_t a, uint32_t f) { if (f & 2) on_main(^{ w->win.alphaValue = a / 255.0; }); return 1; }
+#endif
 /* A layered window's whole picture handed over at once (Qt: translucent windows and tool tips; Qt refuses to start
    when user32 lacks it). The position and size are applied, the source picture is copied into the window, and the
    blend's constant alpha becomes the window's. */
@@ -265,7 +423,11 @@ U(UpdateLayeredWindow, int, w64win *w, void *dst, const int32_t *pt, const int32
         if (dc && blt) blt(dc, 0, 0, sz[0], sz[1], srcdc, spt ? spt[0] : 0, spt ? spt[1] : 0, 0xcc0020);
         if (dc) w_user32_ReleaseDC(w, dc);
     }
+#if TARGET_OS_IOS
+    if (blend && (f & 2) == 0 && w->win) { uint8_t al = blend[2]; on_main(^{ w->win.alpha = al / 255.0; }); }
+#else
     if (blend && (f & 2) == 0) { uint8_t al = blend[2]; on_main(^{ w->win.alphaValue = al / 255.0; }); }
+#endif
     return 1;
 }
 /* UPDATELAYEREDWINDOWINFO: cbSize, hdcDst, pptDst, psize, hdcSrc, pptSrc, crKey, pblend, dwFlags, prcDirty (Qt splash screens) */
@@ -303,6 +465,13 @@ U(MessageBeep, int, uint32_t t) { return 1; }
    screenshot or colour-picker tool, read it this way and got nothing. ScreenCaptureKit is found at run time (macOS 14
    has the one-shot capture; 13 falls back to CGDisplayCreateImage), so nothing more is linked. macOS asks the user
    for Screen Recording permission the first time; without it the picture holds only the desktop background. */
+#if TARGET_OS_IOS
+static CGImageRef screen_image(int W, int H) { (void)W; (void)H; return NULL; }
+int w64_screen_pixels(uint32_t **px, int *W, int *H) { (void)px; (void)W; (void)H; return 0; }
+#ifndef DAISY_W32
+W64(shell32, Shell_NotifyIconW, int, uint32_t m, const uint8_t *d) { (void)m; (void)d; return 1; }
+#endif
+#else
 #include <dlfcn.h>
 @protocol W64SCContent - (NSArray *)displays; @end
 @protocol W64SCDisplay - (uint32_t)displayID; @end
@@ -408,5 +577,6 @@ W64(shell32, Shell_NotifyIconW, int, uint32_t m, const uint8_t *d) {
     });
     return ok;
 }
+#endif
 #endif
 

@@ -1,7 +1,16 @@
 /* The Direct3D 11 and DXGI calls of 64-bit programs, written on Metal. Shaders come only from the built library
    (W64_SHADERS folder or the app's Resources: shaders.metallib + shaders.json); the app cannot make them. */
 #include "w64.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+typedef UIView W64NativeView;
+typedef UIWindow W64NativeWindow;
+#else
 #import <Cocoa/Cocoa.h>
+typedef NSView W64NativeView;
+typedef NSWindow W64NativeWindow;
+#endif
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdio.h>
@@ -24,7 +33,7 @@ struct obj { void **vt; int ref, kind; const char *iface, *also; obj *res; void 
     /* layout */ struct { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; } el[32]; int nel;
     /* state */ uint32_t st[72]; id<MTLDepthStencilState> dss; id<MTLSamplerState> ss;
     /* query */ uint32_t qtype; id<MTLCommandBuffer> qcb; uint32_t qoff[16]; int nq; uint64_t qval;
-    /* swap chain */ NSWindow *win; CAMetalLayer *layer; obj *back; };
+    /* swap chain */ W64NativeWindow *win; CAMetalLayer *layer; obj *back; };
 static id<MTLDevice> g_dev; static id<MTLCommandQueue> g_q; static id<MTLCommandBuffer> g_cb, g_last; static id<MTLRenderCommandEncoder> g_re; static id<MTLLibrary> g_lib; static NSDictionary *g_bind;
 static obj *g_device, *g_ctx; static NSMutableDictionary *g_pso; static id<MTLBuffer> g_vis; static uint32_t g_visn; static id<MTLSamplerState> g_defsamp;
 typedef struct { obj *sh, *cb[14], *srv[128], *samp[16]; uint32_t cbo[14]; } stage;
@@ -482,7 +491,7 @@ static WINAPI64 uint32_t d_adapter(obj *t, obj **o) { obj *f = fac(); c_release(
 static WINAPI64 uint32_t d_parent(obj *t, const void *iid, obj **o) { *o = fac(); return 0; }
 W64ADDR(IDXGIDevice1, GetAdapter, d_adapter) W64ADDR(IDXGIAdapter1, GetParent, d_parent) W64ADDR(IDXGIDevice1, SetMaximumFrameLatency, c_zero)
 /* ---- swap chain: the back buffer is an ordinary texture, copied to the window's drawable by Present */
-NSView *w64_view(void *);
+W64NativeView *w64_view(void *);
 struct t12; static uint32_t present12(obj *s, uint32_t sync, uint32_t fl); static void sw12_make(obj *s, struct t12 *q, uint32_t n); static void swbufs(obj *s); static void sw12_count(obj *s, uint32_t n); static void *sw12_buf(obj *s, uint32_t i); static int is12(void *dev);
 /* a 0 width or height means "the window's size". Take the size the program gave its window first: the Mac view may not
    be laid out yet and must not be read off the main thread. A 0 x 0 back buffer made SDL drop Direct3D 11 in 3 of 4
@@ -490,17 +499,28 @@ struct t12; static uint32_t present12(obj *s, uint32_t sync, uint32_t fl); stati
 static void swsize(void *hwnd, uint32_t *w, uint32_t *h) {
     if (!*w || !*h) { void *w64_native_fn(const char *, const char *); WINAPI64 int (*gcr)(void *, int32_t *) = w64_native_fn("USER32.dll", "GetClientRect"); int32_t r[4] = {0};
         if (gcr && gcr(hwnd, r)) { if (!*w) *w = r[2] - r[0]; if (!*h) *h = r[3] - r[1]; } }
-    if (!*w || !*h) { NSView *v = w64_view(hwnd); __block NSSize z = {0, 0}; void (^g)(void) = ^{ z = v.bounds.size; }; if (pthread_main_np()) g(); else dispatch_sync(dispatch_get_main_queue(), g);
+    if (!*w || !*h) { W64NativeView *v = w64_view(hwnd); __block CGSize z = {0, 0}; void (^g)(void) = ^{ z = v.bounds.size; }; if (pthread_main_np()) g(); else dispatch_sync(dispatch_get_main_queue(), g);
         if (!*w) *w = z.width; if (!*h) *h = z.height; }
     if (!*w) *w = 1; if (!*h) *h = 1; }
 static obj *mkswap(const uint32_t *d) { /* DXGI_SWAP_CHAIN_DESC: w h refresh(2) fmt order scaling samples qual usage bufs pad hwnd(8) windowed effect flags */
-    obj *s = mk(K_SWAP, "IDXGISwapChain1", "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain"); memcpy(s->st, d, 72); void *h = *(void **)(d + 12); NSView *v = w64_view(h); uint32_t aw = s->st[0], ah = s->st[1]; swsize(h, &s->st[0], &s->st[1]);
+    obj *s = mk(K_SWAP, "IDXGISwapChain1", "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain"); memcpy(s->st, d, 72); void *h = *(void **)(d + 12); W64NativeView *v = w64_view(h); uint32_t aw = s->st[0], ah = s->st[1]; swsize(h, &s->st[0], &s->st[1]);
     fprintf(stderr, "d3d11: swap chain %ux%u (asked %ux%u), format %u, view %s\n", s->st[0], s->st[1], aw, ah, s->st[4], v ? "ok" : "MISSING");
-    s->layer = [CAMetalLayer layer]; s->layer.device = g_dev; s->layer.pixelFormat = MTLPixelFormatBGRA8Unorm; s->layer.framebufferOnly = NO; s->layer.drawableSize = CGSizeMake(s->st[0], s->st[1]); s->layer.frame = v.bounds; s->layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable; CAMetalLayer *ly = [s->layer retain]; __block NSWindow *wn = nil; void (^at)(void) = ^{ [CATransaction begin]; [CATransaction setDisableActions:YES];
+    s->layer = [CAMetalLayer layer]; s->layer.device = g_dev; s->layer.pixelFormat = MTLPixelFormatBGRA8Unorm; s->layer.framebufferOnly = NO; s->layer.drawableSize = CGSizeMake(s->st[0], s->st[1]);
+    CAMetalLayer *ly = [s->layer retain]; __block W64NativeWindow *wn = nil;
+#if TARGET_OS_IOS
+    void (^at)(void) = ^{ [CATransaction begin]; [CATransaction setDisableActions:YES];
+        ly.frame = v.layer.bounds; ly.opaque = YES; ly.contentsScale = UIScreen.mainScreen.scale; [v.layer addSublayer:ly];
+        [CATransaction commit]; [CATransaction flush]; wn = v.window;
+        fprintf(stderr, "d3d11: ios swap chain layer on %s %.0fx%.0f\n", NSStringFromClass(v.class).UTF8String, v.bounds.size.width, v.bounds.size.height); };
+#else
+    s->layer.frame = v.bounds; s->layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    void (^at)(void) = ^{ [CATransaction begin]; [CATransaction setDisableActions:YES];
         /* the game's layer sits on top of the window's own layer, filling it: replacing the layer of a layer-backed view is
            undone by AppKit on some Macs, which left the window showing only its background */
         v.wantsLayer = YES; ly.frame = v.layer.bounds; ly.opaque = YES; [v.layer addSublayer:ly]; [CATransaction commit]; [CATransaction flush]; wn = v.window;
-        fprintf(stderr, "d3d11: swap chain layer on %s %.0fx%.0f (view layer %s)\n", v.className.UTF8String, v.bounds.size.width, v.bounds.size.height, v.layer.className.UTF8String); }; if (pthread_main_np()) at(); else dispatch_sync(dispatch_get_main_queue(), at); s->win = wn;
+        fprintf(stderr, "d3d11: swap chain layer on %s %.0fx%.0f (view layer %s)\n", v.className.UTF8String, v.bounds.size.width, v.bounds.size.height, v.layer.className.UTF8String); };
+#endif
+    if (pthread_main_np()) at(); else dispatch_sync(dispatch_get_main_queue(), at); s->win = wn;
     uint32_t f = s->st[4] == 28 || s->st[4] == 29 ? s->st[4] : s->st[4]; mktex(2, s->st[0], s->st[1], 1, 1, 1, f, 1, 0, 0x28, 0, 0, 0, &s->back); return s; }
 M(IDXGIFactory1, CreateSwapChain, uint32_t, obj *t, void *dev, const uint32_t *d, obj **o) { @autoreleasepool { init(); *o = mkswap(d); if (is12(dev)) sw12_make(*o, dev, d[10]); return 0; } }
 W64(d3d11, D3D11CreateDeviceAndSwapChain, uint32_t, void *ad, uint32_t ty, void *sw, uint32_t fl, const uint32_t *lv, uint32_t nl, uint32_t sdk, const uint32_t *sd, obj **sc, obj **dev, uint32_t *flo, obj **ctx) { @autoreleasepool { uint32_t r = w_d3d11_D3D11CreateDevice(ad, ty, sw, fl, lv, nl, sdk, dev, flo, ctx); if (!r && sd && sc) *sc = mkswap(sd); return r; } }
@@ -530,7 +550,11 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> r = [(g_pcb ? g_pcb : cb()) renderCommandEncoderWithDescriptor:rp]; if (pe2_present_fence) [r waitForFence:pe2_present_fence beforeStages:MTLRenderStageFragment]; [r setRenderPipelineState:g_blitp]; [r setFragmentTexture:src atIndex:0]; [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [r endEncoding];
 }
-M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { if (s->priv) return present12(s, sync, fl); @autoreleasepool { end_enc(); if (fl & 1) return 0; s->layer.displaySyncEnabled = sync != 0; static uint64_t n, t0; id<CAMetalDrawable> dr = pe2_present_surface(s->layer, s->back->tex, cb(), present_draw) ? nil : [s->layer nextDrawable];   /* frames reach the window as IOSurfaces (d9glue.m) */ n++; if (n == 60) fprintf(stderr, "d3d11: 60 frames presented\n"); if (n % 600 == 1) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (n > 1) fprintf(stderr, "d3d11: %.1f fps (600 frames)\n", 600e9 / (t - t0)); t0 = t; }
+M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { if (s->priv) return present12(s, sync, fl); @autoreleasepool { end_enc(); if (fl & 1) return 0;
+#if !TARGET_OS_IOS
+    s->layer.displaySyncEnabled = sync != 0;
+#endif
+    static uint64_t n, t0; id<CAMetalDrawable> dr = pe2_present_surface(s->layer, s->back->tex, cb(), present_draw) ? nil : [s->layer nextDrawable];   /* frames reach the window as IOSurfaces (d9glue.m) */ n++; if (n == 60) fprintf(stderr, "d3d11: 60 frames presented\n"); if (n % 600 == 1) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (n > 1) fprintf(stderr, "d3d11: %.1f fps (600 frames)\n", 600e9 / (t - t0)); t0 = t; }
     if (dr) { MTLPixelFormat p = s->back->tex.pixelFormat; id<MTLTexture> src = s->back->tex;
         /* a window layer takes BGRA, not RGBA (Apple's drivers refuse RGBA8 and keep the old format) */
         MTLPixelFormat lf = p == MTLPixelFormatRGBA8Unorm ? MTLPixelFormatBGRA8Unorm : p == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatBGRA8Unorm_sRGB : p;
@@ -556,7 +580,7 @@ M(ID3D11Device1, CreateRasterizerState1, uint32_t, obj *t, const void *d, obj **
 
 /* display modes and the small queries engines make at start */
 static const uint32_t g_modes[][2] = {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
-static int nmodes(void) { NSSize z = w64_screen(); int n = 0; while (n < 5 && g_modes[n][0] <= z.width && g_modes[n][1] <= z.height) n++; return n ? n : 1; }
+static int nmodes(void) { CGSize z = w64_screen(); int n = 0; while (n < 5 && g_modes[n][0] <= z.width && g_modes[n][1] <= z.height) n++; return n ? n : 1; }
 static void mode1(uint32_t *o, int i, uint32_t f) { uint32_t v[7] = {g_modes[i][0], g_modes[i][1], 60, 1, f ? f : 28, 1, 0}; memcpy(o, v, 28); }
 M(IDXGIOutput, GetDisplayModeList, uint32_t, obj *t, uint32_t f, uint32_t fl, uint32_t *n, uint32_t *o) { int k = nmodes(); if (o) { uint32_t m = *n; for (uint32_t i = 0; i < m && i < (uint32_t)k; i++) mode1(o + 7 * i, i, f); if (m < (uint32_t)k) return 0x887a0003u; } *n = k; return 0; }
 M(IDXGIOutput, FindClosestMatchingMode, uint32_t, obj *t, const uint32_t *m, uint32_t *o, void *dev) { memcpy(o, m, 28); if (!o[0] || !o[1]) mode1(o, nmodes() - 1, m[4]); if (!o[4]) o[4] = 28; if (!o[2]) { o[2] = 60; o[3] = 1; } o[5] = 1; return 0; }
@@ -585,7 +609,7 @@ M(ID3D11Device, CheckCounterInfo, void, obj *t, uint32_t *o) { memset(o, 0, 12);
 M(ID3D11Device, CreateDeferredContext, uint32_t, obj *t, uint32_t f, obj **o) { fprintf(stderr, "d3d11: deferred context refused\n"); *o = 0; return E_INVALIDARG; }
 M(ID3D11Device1, GetImmediateContext1, void, obj *t, obj **o) { *o = g_ctx; c_addref(g_ctx); }
 M(ID3D11DeviceContext, GetResourceMinLOD, float, obj *t, obj *r) { return 0; }
-M(IDXGIOutput, GetDesc, uint32_t, obj *t, uint8_t *d) { memset(d, 0, 96); static const char nm[] = "\\\\.\\DISPLAY1"; for (int i = 0; nm[i]; i++) ((uint16_t *)d)[i] = nm[i]; NSSize z = w64_screen(); int32_t r[4] = {0, 0, z.width, z.height}; memcpy(d + 64, r, 16); uint32_t v[2] = {1, 1}; memcpy(d + 80, v, 8); uint64_t mon = 0x77; memcpy(d + 88, &mon, 8); return 0; }
+M(IDXGIOutput, GetDesc, uint32_t, obj *t, uint8_t *d) { memset(d, 0, 96); static const char nm[] = "\\\\.\\DISPLAY1"; for (int i = 0; nm[i]; i++) ((uint16_t *)d)[i] = nm[i]; CGSize z = w64_screen(); int32_t r[4] = {0, 0, z.width, z.height}; memcpy(d + 64, r, 16); uint32_t v[2] = {1, 1}; memcpy(d + 80, v, 8); uint64_t mon = 0x77; memcpy(d + 88, &mon, 8); return 0; }
 M(ID3D11ShaderResourceView, GetDesc, void, obj *v, uint32_t *d) { memcpy(d, v->desc, 24); if (!d[0]) d[0] = v->vfmt; }
 M(ID3D11RenderTargetView, GetDesc, void, obj *v, uint32_t *d) { memcpy(d, v->desc, 20); if (!d[0]) d[0] = v->vfmt; }
 M(ID3D11UnorderedAccessView, GetDesc, void, obj *v, uint32_t *d) { memcpy(d, v->desc, 20); if (!d[0]) d[0] = v->vfmt; }

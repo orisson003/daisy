@@ -36,7 +36,11 @@ uint32_t w64_plug_open(pipc_shm *sh, int w, int h) {
     void *r = w_user32_CreateWindowExW(0x08000080, cls, NULL, 0x82000000u, x, y, w > 0 ? w : 1, h > 0 ? h : 1, NULL, NULL, NULL, NULL);
     w64win *o = W(r);
     if (!o) return 0;
+#if TARGET_OS_IOS
+    on_main(^{ if (o->win) { o->win.alpha = 0; o->win.userInteractionEnabled = NO; } });
+#else
     on_main(^{ if (o->win) { o->win.alphaValue = 0; o->win.ignoresMouseEvents = YES; o->win.hasShadow = NO; } });
+#endif
     w_user32_ShowWindow(r, 4 /* SW_SHOWNOACTIVATE */);
     w64_plug_root = o;
 #ifdef DAISY_W32

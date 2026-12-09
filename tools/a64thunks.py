@@ -237,7 +237,10 @@ def main():
     inv = '--invokers' in sys.argv
     args = [a for a in sys.argv[1:] if a != '--invokers']
     src, out, flags = args[0], args[1], args[2:]
-    pp = subprocess.run(['clang', '-E', '-DA64_GEN', '-target', 'arm64-apple-macos13'] + flags + [src],
+    cmd = ['clang', '-E', '-DA64_GEN']
+    if '-target' not in flags:
+        cmd += ['-target', 'arm64-apple-macos13']
+    pp = subprocess.run(cmd + flags + [src],
                         capture_output=True, text=True, errors='replace')
     if pp.returncode:
         sys.exit(f'{src}: preprocessing failed:\n' + '\n'.join(pp.stderr.splitlines()[:8]))

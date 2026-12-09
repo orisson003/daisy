@@ -54,11 +54,23 @@ W64(KERNEL32, LoadLibraryW, void *, const uint16_t *n) { char b[1024]; int i = 0
 W64(KERNEL32, IsProcessorFeaturePresent, int, uint32_t f) { return f == 6 || f == 10 || f == 13 || f == 17; }   /* SSE, SSE2, SSE3, XSAVE */
 W64(KERNEL32, IsDBCSLeadByteEx, int, uint32_t cp, uint8_t c) { return 0; }
 W64(KERNEL32, GetCurrentProcess, void *, void) { return (void *)-1; }
+#include <TargetConditionals.h>
 #include <mach/mach.h>
+#if TARGET_OS_IOS
+#include <mach/vm_map.h>
+#else
 #include <mach/mach_vm.h>
+#endif
 W64(KERNEL32, VirtualQuery, uint64_t, const void *a, uint64_t *i, uint64_t n) {
-    if (n < 48) return 0; mach_vm_address_t ad = (uint64_t)a & ~0xfffull; mach_vm_size_t sz = 0; vm_region_basic_info_data_64_t b; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o; mach_vm_address_t q = ad;
+    if (n < 48) return 0;
+#if TARGET_OS_IOS
+    vm_address_t ad = (vm_address_t)((uint64_t)a & ~0xfffull), q = ad; vm_size_t sz = 0;
+    vm_region_basic_info_data_64_t b; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o;
+    if (vm_region_64(mach_task_self(), &q, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b, &c, &o) || q > ad) { i[0] = ad; i[1] = 0; ((uint32_t *)i)[4] = 0; i[3] = 0x10000; ((uint32_t *)i)[8] = 0x10000; ((uint32_t *)i)[9] = 1; ((uint32_t *)i)[10] = 0; return 48; }
+#else
+    mach_vm_address_t ad = (uint64_t)a & ~0xfffull; mach_vm_size_t sz = 0; vm_region_basic_info_data_64_t b; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o; mach_vm_address_t q = ad;
     if (mach_vm_region(mach_task_self(), &q, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b, &c, &o) || q > ad) { i[0] = ad; i[1] = 0; ((uint32_t *)i)[4] = 0; i[3] = 0x10000; ((uint32_t *)i)[8] = 0x10000; ((uint32_t *)i)[9] = 1; ((uint32_t *)i)[10] = 0; return 48; }
+#endif
     uint32_t pr = b.protection & 4 ? (b.protection & 2 ? 0x40 : 0x20) : b.protection & 2 ? 4 : b.protection & 1 ? 2 : 1; const w64_mod *w64_mod_at(uint64_t); const w64_mod *m = w64_mod_at(ad);
     uint8_t *tb = w64_teb(); if (tb) { uint64_t hi = *(uint64_t *)(tb + 8), lo = *(uint64_t *)(tb + 16); if (ad >= lo && ad < hi) { if (q < lo) q = lo; sz = hi - q; } }
     i[0] = ad; i[1] = m ? m->base : q; ((uint32_t *)i)[4] = pr; i[3] = q + sz - ad; ((uint32_t *)i)[8] = 0x1000; ((uint32_t *)i)[9] = pr; ((uint32_t *)i)[10] = m ? 0x1000000 : 0x20000; return 48; }

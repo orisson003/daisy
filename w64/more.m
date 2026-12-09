@@ -1,6 +1,11 @@
 /* Further Windows calls on the Mac: clipboard, BSTR strings, security tokens, small kernel32 pieces. A device the Mac build does not have answers "not present". */
 #include "w64.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <Foundation/Foundation.h>
+#else
 #import <Cocoa/Cocoa.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

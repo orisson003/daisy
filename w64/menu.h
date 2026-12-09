@@ -31,7 +31,11 @@ U(LookupIconIdFromDirectoryEx, int, const uint8_t *g, int ic, int x, int y, uint
 W64(shell32, ExtractIconExW, uint32_t, const uint16_t *f, int i, void **l, void **s, uint32_t n) { return 0; }
 /* ---- cursors */
 static void *g_curs = (void *)32512;
+#if TARGET_OS_IOS
+U(SetCursor, void *, void *c) { void *o = g_curs; g_curs = c; return o; }
+#else
 U(SetCursor, void *, void *c) { void *o = g_curs; if (c == o) return o; g_curs = c; uint64_t k = (uint64_t)c; if (!k || k > 0x10000) k = 32512; on_main(^{ NSCursor *q = k == 32513 ? [NSCursor IBeamCursor] : k == 32515 ? [NSCursor crosshairCursor] : k == 32649 ? [NSCursor pointingHandCursor] : k == 32644 ? [NSCursor resizeLeftRightCursor] : k == 32645 ? [NSCursor resizeUpDownCursor] : k == 32648 ? [NSCursor operationNotAllowedCursor] : k == 32646 ? [NSCursor openHandCursor] : [NSCursor arrowCursor]; [q set]; }); return o; }
+#endif
 U(GetCursor, void *, void) { return g_curs; }
 U(LoadCursorW, void *, void *m, const uint16_t *n) { return !m && (uint64_t)n < 0x10000 ? (void *)n : (void *)32512; }
 U(LoadCursorA, void *, void *m, const char *n) { return !m && (uint64_t)n < 0x10000 ? (void *)n : (void *)32512; }
@@ -74,6 +78,50 @@ static const uint8_t *mparse(const uint8_t *p, hm *m) { for (;;) { uint16_t f = 
 static const uint8_t *mparsex(const uint8_t *b, const uint8_t *p, hm *m) { for (;;) { p = b + ((p - b + 3) & ~3); hmi *x = mins(m, -1); int k = m->n - 1; x->ty = I32(p, 0); x->st = I32(p, 4) & 0xff; x->id = I32(p, 8); uint16_t f = *(uint16_t *)(p + 12); const uint16_t *s = (const uint16_t *)(p + 14); p += 14 + 2 * wl(s) + 2; if (*s) x->s = wdup(s); if (f & 1) { p = b + ((p - b + 3) & ~3) + 4; hm *c = mnew(1); m->i[k].sub = c; p = mparsex(b, p, c); } if (f & 0x80) return p; } }
 static hm *loadmenu(void *inst, const uint16_t *id) { uint32_t n; const uint8_t *p = rget(inst, 4, id, &n); if (!p) return 0; hm *m = mnew(0); if (*(uint16_t *)p == 1) mparsex(p, p + 4 + *(uint16_t *)(p + 2), m); else mparse(p + 4 + *(uint16_t *)(p + 2), m); return m; }
 U(LoadMenuW, void *, void *i, const uint16_t *n) { return loadmenu(i, n); } U(LoadMenuA, void *, void *i, const char *n) { uint16_t b[256]; return loadmenu(i, anm(n, b)); } U(LoadMenuIndirectW, void *, const uint8_t *p) { hm *m = mnew(0); mparse(p + 4 + *(uint16_t *)(p + 2), m); return m; }
+#if TARGET_OS_IOS
+static w64win *g_barw;
+static void showbar(w64win *w) { g_barw = w; }
+static int g_mdirty; static void mdirty(void) { g_mdirty = 1; }
+void w64_menu_idle(void) { g_mdirty = 0; }
+static void setmenu(w64win *w, hm *m) { w->menu = m; if (m) m->w = w; }
+U(SetMenu, int, void *h, void *m) { w64win *w = W(h); if (!w) return 0; setmenu(w, M(m)); return 1; }
+U(GetMenu, void *, void *h) { w64win *w = W(h); return w ? w->parent ? (void *)w->id : w->menu : 0; }
+U(DrawMenuBar, int, void *h) { (void)h; return 1; }
+static void minit(w64win *w, hm *m, int ix) { wsend(w, 0x117, (uint64_t)m, ix); for (int k = 0; k < m->n; k++) if (m->i[k].sub) minit(w, m->i[k].sub, k); }
+static int track(void *h, uint32_t f, int x, int y, void *wh) {
+    hm *m = M(h); w64win *w = W(wh); UIViewController *vc = w64_ios_root_vc();
+    if (!m || !w || !vc) return 0;
+    wsend(w, 0x211, 1, 0); minit(w, m, 0); w64_surface_flush();
+    __block int r = 0;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+            for (int k = 0; k < m->n; k++) {
+                hmi *it = &m->i[k];
+                if ((it->ty & 0x800) || (it->st & 3) || !it->s) continue;
+                NSString *t = [ns(it->s) stringByReplacingOccurrencesOfString:@"&" withString:@""];
+                uint32_t cid = it->id;
+                [ac addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { (void)a; r = (int)cid; dispatch_semaphore_signal(sem); }]];
+            }
+            [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { (void)a; r = 0; dispatch_semaphore_signal(sem); }]];
+            if (ac.popoverPresentationController) {
+                UIView *sv = w64_view(w) ?: vc.view;
+                ac.popoverPresentationController.sourceView = sv;
+                ac.popoverPresentationController.sourceRect = CGRectMake(x, y, 1, 1);
+            }
+            [vc presentViewController:ac animated:YES completion:nil];
+        }
+    });
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    dispatch_release(sem);
+    if (!W(w)) return 0;
+    wsend(w, 0x212, 1, 0);
+    if (f & 0x100) return r;
+    if (r) post(w, 0x111, (uint16_t)r, 0);
+    return r != 0;
+}
+#else
 /* shown as Mac menus */
 static int64_t main_send(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { sreq *q = calloc(1, sizeof *q); q->w = w; q->m = m; q->wp = wp; q->lp = lp; pthread_mutex_lock(&g_m); sreq **p = &g_sr; while (*p) p = &(*p)->next; *p = q; pthread_cond_broadcast(&g_qc); for (int i = 0; i < 25 && !q->done; i++) qwait(10); int dn = q->done; if (!dn) { for (p = &g_sr; *p; p = &(*p)->next) if (*p == q) { *p = q->next; break; } } pthread_mutex_unlock(&g_m); return dn; }
 @interface W64Menu : NSMenu <NSMenuDelegate> { @public hm *m; w64win *w; W64Pick *pk; int ix; } @end
@@ -95,6 +143,7 @@ U(GetMenu, void *, void *h) { w64win *w = W(h); return w ? w->parent ? (void *)w
 U(DrawMenuBar, int, void *h) { g_mdirty = 1; w64_menu_idle(); return 1; }
 static void minit(w64win *w, hm *m, int ix) { wsend(w, 0x117, (uint64_t)m, ix); for (int k = 0; k < m->n; k++) if (m->i[k].sub) minit(w, m->i[k].sub, k); }
 static int track(void *h, uint32_t f, int x, int y, void *wh) { hm *m = M(h); w64win *w = W(wh); if (!m || !w) return 0; wsend(w, 0x211, 1, 0); minit(w, m, 0); w64_surface_flush(); __block int r = 0; double H = w64_screen().height; on_main(^{ @autoreleasepool { W64Pick *p = [W64Pick new]; W64Menu *n = [[W64Menu alloc] initWithTitle:@""]; n.autoenablesItems = NO; n->m = m; n->w = w; n->pk = p; n.delegate = n; mbuild(n, m, w, p); [n popUpMenuPositioningItem:nil atLocation:NSMakePoint(x, H - y) inView:nil]; r = p->pk; } }); if (!W(w)) return 0; wsend(w, 0x212, 1, 0); if (f & 0x100) return r; if (r) post(w, 0x111, (uint16_t)r, 0); return r != 0; }
+#endif
 U(TrackPopupMenu, int, void *m, uint32_t f, int x, int y, int z, void *w, void *r) { return track(m, f, x, y, w); }
 U(TrackPopupMenuEx, int, void *m, uint32_t f, int x, int y, void *w, void *r) { return track(m, f, x, y, w); }
 /* ---- shortcuts */
@@ -132,7 +181,38 @@ U(GetDialogBaseUnits, int, void) { return 16 << 16 | 8; }
 U(GetNextDlgTabItem, void *, void *d, void *c, int b) { return W(d) ? tabnext(W(d), W(c), b) : 0; } U(GetNextDlgGroupItem, void *, void *d, void *c, int b) { return c; }
 U(GetComboBoxInfo, int, void *h, uint8_t *o) { w64win *w = W(h); if (!w || !w->ctl) return 0; cmb *c = w->ctl; memset(o + 4, 0, 60); P64(o, 40) = w; P64(o, 48) = c->ed; return 1; }
 /* ---- message boxes */
+#if TARGET_OS_IOS
+static int msgbox(const uint16_t *t, const uint16_t *c, uint32_t f, w64win *o) {
+    (void)o;
+    NSString *a = t ? ns(t) : @"", *b = c ? ns(c) : @"";
+    fprintf(stderr, "w64: MessageBox [%s] %s\n", b.UTF8String, a.UTF8String);
+    const char *auto_ = getenv("W64_MSGBOX"); if (auto_) return atoi(auto_);
+    static NSString *const nm[] = {@"", @"OK", @"Cancel", @"Abort", @"Retry", @"Ignore", @"Yes", @"No", @"", @"", @"Try Again", @"Continue"};
+    static const int set[7][4] = {{1}, {1, 2}, {3, 4, 5}, {6, 7, 2}, {6, 7}, {4, 2}, {2, 10, 11}};
+    const int *s = set[(f & 15) > 6 ? 0 : f & 15];
+    UIViewController *vc = w64_ios_root_vc();
+    if (!vc) return s[0];
+    w64_surface_flush();
+    __block int r = s[0];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            UIAlertController *al = [UIAlertController alertControllerWithTitle:b.length ? b : nil message:a.length ? a : nil preferredStyle:UIAlertControllerStyleAlert];
+            for (int k = 0; k < 4 && s[k]; k++) {
+                int code = s[k];
+                UIAlertActionStyle st = (code == 2) ? UIAlertActionStyleCancel : UIAlertActionStyleDefault;
+                [al addAction:[UIAlertAction actionWithTitle:nm[code] style:st handler:^(UIAlertAction *act) { (void)act; r = code; dispatch_semaphore_signal(sem); }]];
+            }
+            [vc presentViewController:al animated:YES completion:nil];
+        }
+    });
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    dispatch_release(sem);
+    return r;
+}
+#else
 static int msgbox(const uint16_t *t, const uint16_t *c, uint32_t f, w64win *o) { NSString *a = t ? ns(t) : @"", *b = c ? ns(c) : @""; fprintf(stderr, "w64: MessageBox [%s] %s\n", b.UTF8String, a.UTF8String); const char *auto_ = getenv("W64_MSGBOX"); if (auto_) return atoi(auto_); if (!g_app) { on_main(^{ [NSApplication sharedApplication]; [NSApp setActivationPolicy:w64_plugin_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; [NSApp finishLaunching]; g_app = 1; }); } w64_surface_flush(); static NSString *const nm[] = {@"", @"OK", @"Cancel", @"Abort", @"Retry", @"Ignore", @"Yes", @"No", @"", @"", @"Try Again", @"Continue"}; static const int set[7][4] = {{1}, {1, 2}, {3, 4, 5}, {6, 7, 2}, {6, 7}, {4, 2}, {2, 10, 11}}; const int *s = set[(f & 15) > 6 ? 0 : f & 15]; __block int r = 1; on_main(^{ @autoreleasepool { NSAlert *al = [NSAlert new]; al.messageText = b; al.informativeText = a; al.alertStyle = (f & 0xf0) == 0x10 ? NSAlertStyleCritical : NSAlertStyleInformational; int k = 0; for (; k < 4 && s[k]; k++) { NSButton *bt = [al addButtonWithTitle:nm[s[k]]]; if (s[k] == 2) bt.keyEquivalent = @"\e"; } [NSApp activateIgnoringOtherApps:YES]; al.window.level = NSModalPanelWindowLevel; NSModalResponse q = [al runModal]; int ix = (int)(q - NSAlertFirstButtonReturn); r = ix >= 0 && ix < k ? s[ix] : s[0]; } }); return r; }
+#endif
 U(MessageBoxW, int, void *w, const uint16_t *t, const uint16_t *c, uint32_t f) { return msgbox(t, c, f, W(w)); }
 U(MessageBoxA, int, void *w, const char *t, const char *c, uint32_t f) { uint16_t *a = w16(t), *b = w16(c); int r = msgbox(a, b, f, 0); free(a); free(b); return r; }
 U(MessageBoxExW, int, void *w, const uint16_t *t, const uint16_t *c, uint32_t f, uint16_t l) { return msgbox(t, c, f, W(w)); }
@@ -142,6 +222,16 @@ static uint32_t g_cf = 0xc200; static char g_cfn[64][64]; static int g_ncf; stat
 static uint32_t regcf(const char *n) { for (int i = 0; i < g_ncf; i++) if (!strcasecmp(g_cfn[i], n)) return 0xc200 + i; if (g_ncf == 64) return 0xc2ff; snprintf(g_cfn[g_ncf], 64, "%s", n); return 0xc200 + g_ncf++; }
 U(RegisterClipboardFormatW, uint32_t, const uint16_t *n) { char b[64]; return regcf(nrw(n, b, 64)); } U(RegisterClipboardFormatA, uint32_t, const char *n) { return regcf(n); }
 U(GetClipboardFormatNameW, int, uint32_t f, uint16_t *o, int n) { if (f < 0xc200 || f >= 0xc200u + g_ncf) return 0; int i = 0; for (; g_cfn[f - 0xc200][i] && i < n - 1; i++) o[i] = g_cfn[f - 0xc200][i]; o[i] = 0; return i; }
+#if TARGET_OS_IOS
+static NSInteger pb_change_count(void) { __block NSInteger c = 0; on_main(^{ c = [UIPasteboard generalPasteboard].changeCount; }); return c; }
+static void cbsync(void) { NSInteger c = pb_change_count(); if (c != g_cbc) { g_ncb = 0; g_cbc = c; } }
+U(OpenClipboard, int, void *w) { cbsync(); return 1; } U(CloseClipboard, int, void) { return 1; }
+U(EmptyClipboard, int, void) { on_main(^{ [UIPasteboard generalPasteboard].items = @[]; }); g_ncb = 0; g_cbc = pb_change_count(); return 1; }
+static void *galloc(uint64_t n) { WINAPI64 void *(*f)(uint32_t, uint64_t) = w64_native_fn("KERNEL32.dll", "GlobalAlloc"); return f(0x42, n); } static void *glock(void *h) { WINAPI64 void *(*f)(void *) = w64_native_fn("KERNEL32.dll", "GlobalLock"); return f(h); }
+U(SetClipboardData, void *, uint32_t f, void *h) { if (!h) return 0; if (f == 13) { clipput(glock(h), wl(glock(h))); } else if (f == 1) { uint16_t *t = w16(glock(h)); int have = 0; for (int i = 0; i < g_ncb; i++) have |= g_cb[i].f == 13; if (!have) clipput(t, wl(t)); free(t); } g_cbc = pb_change_count(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) { g_cb[i].h = h; return h; } if (g_ncb < 32) { g_cb[g_ncb].f = f; g_cb[g_ncb++].h = h; } for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->cblis) post(g_w[i], 0x31d, 0, 0); return h; }
+U(GetClipboardData, void *, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return g_cb[i].h; if (f == 13 || f == 1) { uint16_t *s = clipget(); if (!s) return 0; int n = wl(s); void *h = galloc(2 * n + 2); if (f == 13) memcpy(glock(h), s, 2 * n + 2); else nrw(s, glock(h), n + 1); free(s); return h; } return 0; }
+U(IsClipboardFormatAvailable, int, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return 1; if (f != 13 && f != 1) return 0; __block int has = 0; on_main(^{ has = [UIPasteboard generalPasteboard].hasStrings ? 1 : 0; }); return has; }
+#else
 static void cbsync(void) { NSInteger c = [NSPasteboard generalPasteboard].changeCount; if (c != g_cbc) { g_ncb = 0; g_cbc = c; } }
 U(OpenClipboard, int, void *w) { cbsync(); return 1; } U(CloseClipboard, int, void) { return 1; }
 U(EmptyClipboard, int, void) { [[NSPasteboard generalPasteboard] clearContents]; g_ncb = 0; g_cbc = [NSPasteboard generalPasteboard].changeCount; return 1; }
@@ -149,6 +239,7 @@ static void *galloc(uint64_t n) { WINAPI64 void *(*f)(uint32_t, uint64_t) = w64_
 U(SetClipboardData, void *, uint32_t f, void *h) { if (!h) return 0; if (f == 13) { clipput(glock(h), wl(glock(h))); } else if (f == 1) { uint16_t *t = w16(glock(h)); int have = 0; for (int i = 0; i < g_ncb; i++) have |= g_cb[i].f == 13; if (!have) clipput(t, wl(t)); free(t); } g_cbc = [NSPasteboard generalPasteboard].changeCount; for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) { g_cb[i].h = h; return h; } if (g_ncb < 32) { g_cb[g_ncb].f = f; g_cb[g_ncb++].h = h; } for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->cblis) post(g_w[i], 0x31d, 0, 0); return h; }
 U(GetClipboardData, void *, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return g_cb[i].h; if (f == 13 || f == 1) { uint16_t *s = clipget(); if (!s) return 0; int n = wl(s); void *h = galloc(2 * n + 2); if (f == 13) memcpy(glock(h), s, 2 * n + 2); else nrw(s, glock(h), n + 1); free(s); return h; } return 0; }
 U(IsClipboardFormatAvailable, int, uint32_t f) { cbsync(); for (int i = 0; i < g_ncb; i++) if (g_cb[i].f == f) return 1; return (f == 13 || f == 1) && [[NSPasteboard generalPasteboard] availableTypeFromArray:@[NSPasteboardTypeString]] != nil; }
+#endif
 U(EnumClipboardFormats, uint32_t, uint32_t f) { cbsync(); if (!f) return g_ncb ? g_cb[0].f : w_user32_IsClipboardFormatAvailable(13) ? 13 : 0; for (int i = 0; i + 1 < g_ncb; i++) if (g_cb[i].f == f) return g_cb[i + 1].f; return 0; }
 U(CountClipboardFormats, int, void) { cbsync(); return g_ncb; } U(GetClipboardOwner, void *, void) { return 0; } U(AddClipboardFormatListener, int, void *h) { if (W(h)) W(h)->cblis = 1; return 1; } U(RemoveClipboardFormatListener, int, void *h) { if (W(h)) W(h)->cblis = 0; return 1; }
 /* ---- comctl32 entry points without names */
@@ -205,8 +296,32 @@ static WINAPI64 uint32_t taskdlg(const uint8_t *c, int *btn_, int *rad, int *ver
 #ifdef DAISY_W32
     uint8_t cw[160], bw[12 * 24]; if (c) c = td_widen(c, cw, bw);
 #endif
-    void *inst = P64(c, 12); const uint16_t *ti = tstr(inst, P64(c, 28)), *mi = tstr(inst, P64(c, 44)), *co_ = tstr(inst, P64(c, 52)); uint32_t f = I32(c, 24); int nb = I32(c, 60); const uint8_t *bs = P64(c, 64); NSString *t = ti ? ns(ti) : @"", *a = mi ? ns(mi) : @"", *b = co_ ? ns(co_) : @""; fprintf(stderr, "w64: TaskDialog [%s] %s %s\n", t.UTF8String, a.UTF8String, b.UTF8String); NSMutableArray *nm = [NSMutableArray array]; int ids[24], n = 0; for (int i = 0; i < nb && n < 16; i++) { ids[n++] = I32(bs, 12 * i); const uint16_t *s = tstr(inst, P64(bs, 12 * i + 4)); [nm addObject:s ? ns(s) : @"?"]; } static const int bit[6] = {1, 2, 4, 8, 16, 32}, bid[6] = {1, 6, 7, 2, 4, 8}; NSArray *bn = @[@"OK", @"Yes", @"No", @"Cancel", @"Retry", @"Close"]; for (int i = 0; i < 6; i++) if (f & bit[i]) { ids[n++] = bid[i]; [nm addObject:bn[i]]; } if (!n) { ids[n++] = 1; [nm addObject:@"OK"]; } __block int r = 0; const char *au = getenv("W64_MSGBOX"); if (!au) { if (!g_app) on_main(^{ [NSApplication sharedApplication]; [NSApp setActivationPolicy:w64_plugin_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; [NSApp finishLaunching]; g_app = 1; });   /* as MessageBox: a program whose first window is this dialog must be a regular app or macOS never shows it */
-    w64_surface_flush(); on_main(^{ @autoreleasepool { NSAlert *al = [NSAlert new]; al.messageText = a.length ? a : t; al.informativeText = b; for (NSString *s in nm) [al addButtonWithTitle:s]; [NSApp activateIgnoringOtherApps:YES]; al.window.level = NSModalPanelWindowLevel; r = (int)([al runModal] - NSAlertFirstButtonReturn); } }); } if (btn_) *btn_ = ids[r >= 0 && r < n ? r : 0]; if (rad) *rad = 0; if (ver) *ver = 0; return 0; }
+    void *inst = P64(c, 12); const uint16_t *ti = tstr(inst, P64(c, 28)), *mi = tstr(inst, P64(c, 44)), *co_ = tstr(inst, P64(c, 52)); uint32_t f = I32(c, 24); int nb = I32(c, 60); const uint8_t *bs = P64(c, 64); NSString *t = ti ? ns(ti) : @"", *a = mi ? ns(mi) : @"", *b = co_ ? ns(co_) : @""; fprintf(stderr, "w64: TaskDialog [%s] %s %s\n", t.UTF8String, a.UTF8String, b.UTF8String); NSMutableArray *nm = [NSMutableArray array]; int ids[24], n = 0; for (int i = 0; i < nb && n < 16; i++) { ids[n++] = I32(bs, 12 * i); const uint16_t *s = tstr(inst, P64(bs, 12 * i + 4)); [nm addObject:s ? ns(s) : @"?"]; } static const int bit[6] = {1, 2, 4, 8, 16, 32}, bid[6] = {1, 6, 7, 2, 4, 8}; NSArray *bn = @[@"OK", @"Yes", @"No", @"Cancel", @"Retry", @"Close"]; for (int i = 0; i < 6; i++) if (f & bit[i]) { ids[n++] = bid[i]; [nm addObject:bn[i]]; } if (!n) { ids[n++] = 1; [nm addObject:@"OK"]; } __block int r = 0; const char *au = getenv("W64_MSGBOX");
+#if TARGET_OS_IOS
+    if (!au) {
+        UIViewController *vc = w64_ios_root_vc();
+        if (vc) {
+            w64_surface_flush();
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @autoreleasepool {
+                    UIAlertController *al = [UIAlertController alertControllerWithTitle:(a.length ? a : t) message:(b.length ? b : nil) preferredStyle:UIAlertControllerStyleAlert];
+                    for (int i = 0; i < (int)nm.count; i++) {
+                        int idx = i;
+                        [al addAction:[UIAlertAction actionWithTitle:nm[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) { (void)act; r = idx; dispatch_semaphore_signal(sem); }]];
+                    }
+                    [vc presentViewController:al animated:YES completion:nil];
+                }
+            });
+            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+            dispatch_release(sem);
+        }
+    }
+#else
+    if (!au) { if (!g_app) on_main(^{ [NSApplication sharedApplication]; [NSApp setActivationPolicy:w64_plugin_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; [NSApp finishLaunching]; g_app = 1; });   /* as MessageBox: a program whose first window is this dialog must be a regular app or macOS never shows it */
+    w64_surface_flush(); on_main(^{ @autoreleasepool { NSAlert *al = [NSAlert new]; al.messageText = a.length ? a : t; al.informativeText = b; for (NSString *s in nm) [al addButtonWithTitle:s]; [NSApp activateIgnoringOtherApps:YES]; al.window.level = NSModalPanelWindowLevel; r = (int)([al runModal] - NSAlertFirstButtonReturn); } }); }
+#endif
+    if (btn_) *btn_ = ids[r >= 0 && r < n ? r : 0]; if (rad) *rad = 0; if (ver) *ver = 0; return 0; }
 ORD(comctl32, 17, icv) ORD(comctl32, 345, taskdlg) ORD(comctl32, 380, loadmetric) ORD(comctl32, 381, loadscaled) ORD(comctl32, 410, setsub) ORD(comctl32, 411, getsub) ORD(comctl32, 412, remsub) ORD(comctl32, 413, defsub)
 W64ADDRN(comctl32, InitCommonControlsEx, icc, 1) W64ADDRN(comctl32, InitCommonControls, icv, 0) W64ADDRN(comctl32, TaskDialogIndirect, taskdlg, 4) W64ADDRN(comctl32, SetWindowSubclass, setsub, 4) W64ADDRN(comctl32, RemoveWindowSubclass, remsub, 3) W64ADDRN(comctl32, DefSubclassProc, defsub, 4) W64ADDRN(comctl32, LoadIconMetric, loadmetric, 4) W64ADDRN(comctl32, LoadIconWithScaleDown, loadscaled, 5)
 W64(comctl32, _TrackMouseEvent, int, const uint8_t *p) { return w_user32_TrackMouseEvent(p); }
@@ -223,6 +338,15 @@ W64(comctl32, CreateStatusWindowW, void *, int st, const uint16_t *t, void *h, u
 W64(comctl32, PropertySheetW, int64_t, void *p) { fprintf(stderr, "w64: property sheet not built\n"); return -1; }
 /* ---- the rest of a desktop program's needs */
 U(SendInput, uint32_t, uint32_t n, void *p, int s) { return n; } U(mouse_event, void, uint32_t f, uint32_t x, uint32_t y, uint32_t d, uint64_t e) {} U(keybd_event, void, uint8_t k, uint8_t s, uint32_t f, uint64_t e) {}
+#if TARGET_OS_IOS
+U(GetMessagePos, uint32_t, void) { return ((uint32_t)(uint16_t)(int)g_my) << 16 | (uint16_t)(int)g_mx; }
+U(CloseWindow, int, void *h) { return w_user32_ShowWindow(h, 6); } U(OpenIcon, int, void *h) { return w_user32_ShowWindow(h, 9); } U(GetShellWindow, void *, void) { return 0; } U(IsMenuChar, int, void) { return 0; } U(DragDetect, int, void *w, uint64_t p) { return 0; } U(GetKeyNameTextW, int, int l, uint16_t *o, int n) { uint32_t sc = l >> 16 & 255; int v = 0; for (int i = 0; i < 128; i++) if ((km[i][1] & 0xff) == sc) v = km[i][0]; if (n > 1 && v > 32 && v < 127) { o[0] = v; o[1] = 0; return 1; } if (n) o[0] = 0; return 0; }
+W64(comdlg32, ChooseColorW, int, uint8_t *p) { (void)p; return 0; }
+W64(comdlg32, PrintDlgW, int, void *p) { return 0; } W64(comdlg32, PrintDlgExW, uint32_t, void *p) { return 0x80004001u; } W64(comdlg32, PageSetupDlgW, int, void *p) { return 0; } W64(comdlg32, CommDlgExtendedError, uint32_t, void) { return 0; } W64(comdlg32, ChooseFontW, int, void *p) { return 0; }
+static NSString *winpath(NSString *u) { const char *r = getenv("W64_ROOT"); if (r && [u hasPrefix:[NSString stringWithFormat:@"%s/", r]]) u = [@"/daisy" stringByAppendingString:[u substringFromIndex:strlen(r)]]; return [@"C:" stringByAppendingString:[u stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]]; }
+static NSURL *macdir(const uint16_t *s) { char b[1024], p[1024]; int w64_wide(const uint16_t *, char *, int), w64_hpath(const char *, char *, int); return s && *s && w64_wide(s, b, 1024) && w64_hpath(b, p, 1024) ? [NSURL fileURLWithPath:[NSString stringWithUTF8String:p]] : nil; }
+static NSArray *filepanel(int save, int multi, int folder, NSString *title, NSURL *dir, NSString *name) { (void)save; (void)multi; (void)folder; (void)title; (void)dir; (void)name; return nil; }
+#else
 U(GetMessagePos, uint32_t, void) { NSPoint m = [NSEvent mouseLocation]; return ((uint32_t)(uint16_t)(w64_screen().height - m.y)) << 16 | (uint16_t)m.x; }
 U(CloseWindow, int, void *h) { return w_user32_ShowWindow(h, 6); } U(OpenIcon, int, void *h) { return w_user32_ShowWindow(h, 9); } U(GetShellWindow, void *, void) { return 0; } U(IsMenuChar, int, void) { return 0; } U(DragDetect, int, void *w, uint64_t p) { return 0; } U(GetKeyNameTextW, int, int l, uint16_t *o, int n) { uint32_t sc = l >> 16 & 255; int v = 0; for (int i = 0; i < 128; i++) if ((km[i][1] & 0xff) == sc) v = km[i][0]; if (n > 1 && v > 32 && v < 127) { o[0] = v; o[1] = 0; return 1; } if (n) o[0] = 0; return 0; }
 W64(comdlg32, ChooseColorW, int, uint8_t *p) { __block int ok = 0; __block uint32_t c = I32(p, 24); on_main(^{ NSColorPanel *cp = [NSColorPanel sharedColorPanel]; cp.color = [NSColor colorWithDeviceRed:(c & 255) / 255. green:(c >> 8 & 255) / 255. blue:(c >> 16 & 255) / 255. alpha:1]; NSAlert *al = [NSAlert new]; al.messageText = @"Pick a color"; [al addButtonWithTitle:@"OK"]; [al addButtonWithTitle:@"Cancel"]; NSColorWell *cw = [[NSColorWell alloc] initWithFrame:NSMakeRect(0, 0, 120, 32)]; cw.color = cp.color; al.accessoryView = cw; if ([al runModal] == NSAlertFirstButtonReturn) { NSColor *q = [cw.color colorUsingColorSpace:[NSColorSpace deviceRGBColorSpace]]; c = (uint32_t)lround(q.redComponent * 255) | (uint32_t)lround(q.greenComponent * 255) << 8 | (uint32_t)lround(q.blueComponent * 255) << 16; ok = 1; } [cp orderOut:nil]; }); if (ok) I32(p, 24) = c; return ok; }
@@ -231,6 +355,7 @@ W64(comdlg32, PrintDlgW, int, void *p) { return 0; } W64(comdlg32, PrintDlgExW, 
 static NSString *winpath(NSString *u) { const char *r = getenv("W64_ROOT"); if (r && [u hasPrefix:[NSString stringWithFormat:@"%s/", r]]) u = [@"/daisy" stringByAppendingString:[u substringFromIndex:strlen(r)]]; return [@"C:" stringByAppendingString:[u stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]]; }
 static NSURL *macdir(const uint16_t *s) { char b[1024], p[1024]; int w64_wide(const uint16_t *, char *, int), w64_hpath(const char *, char *, int); return s && *s && w64_wide(s, b, 1024) && w64_hpath(b, p, 1024) ? [NSURL fileURLWithPath:[NSString stringWithUTF8String:p]] : nil; }
 static NSArray *filepanel(int save, int multi, int folder, NSString *title, NSURL *dir, NSString *name) { __block NSArray *out = nil; w64_surface_flush(); on_main(^{ if (save) { NSSavePanel *s = [NSSavePanel savePanel]; if (title) s.message = title; if (dir) s.directoryURL = dir; if (name) s.nameFieldStringValue = name; s.level = NSModalPanelWindowLevel; if ([s runModal] == NSModalResponseOK) out = [@[winpath(s.URL.path)] retain]; } else { NSOpenPanel *o = [NSOpenPanel openPanel]; o.allowsMultipleSelection = multi; o.canChooseFiles = !folder; o.canChooseDirectories = folder; if (title) o.message = title; if (dir) o.directoryURL = dir; o.level = NSModalPanelWindowLevel; if ([o runModal] == NSModalResponseOK) { NSMutableArray *a = [NSMutableArray array]; for (NSURL *u in o.URLs) [a addObject:winpath(u.path)]; out = [a retain]; } } }); return out; }
+#endif
 static int ofn(uint8_t *p, int save) { uint16_t *f = P64(p, 48); int n = I32(p, 56); NSString *nm = f && f[0] ? [[ns(f) componentsSeparatedByString:@"\\"] lastObject] : nil; NSArray *a = filepanel(save, (I32(p, 96) & 0x200) != 0, 0, P64(p, 88) ? ns(P64(p, 88)) : nil, macdir(P64(p, 80)), nm); if (!a.count) return 0; NSString *u = a[0]; if ((int)u.length + 2 > n) return 0; [u getCharacters:f range:NSMakeRange(0, u.length)]; f[u.length] = 0; NSUInteger sl = [u rangeOfString:@"\\" options:NSBackwardsSearch].location; *(uint16_t *)(p + 100) = sl + 1; NSUInteger dt = [u rangeOfString:@"." options:NSBackwardsSearch].location; *(uint16_t *)(p + 102) = dt == NSNotFound || dt < sl ? 0 : dt + 1; if (a.count > 1) { uint16_t *q = f + sl; *q++ = 0; for (NSString *x in a) { NSString *l = [[x componentsSeparatedByString:@"\\"] lastObject]; if (q - f + (int)l.length + 2 > n) break; [l getCharacters:q range:NSMakeRange(0, l.length)]; q += l.length; *q++ = 0; } *q = 0; } return 1; }
 W64(comdlg32, GetOpenFileNameW, int, uint8_t *p) { return ofn(p, 0); } W64(comdlg32, GetSaveFileNameW, int, uint8_t *p) { return ofn(p, 1); }
 /* the newer file dialogs, as objects */

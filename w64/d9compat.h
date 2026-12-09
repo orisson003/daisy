@@ -57,6 +57,7 @@ void    *com_new(uint32_t vtbl, uint32_t size);
 CAMetalLayer *pe2_window_layer(gp hwnd);
 #endif
 void pe2_window_size(gp hwnd, int *cw, int *ch);
+void pe2_display_size(uint32_t *w, uint32_t *h);
 void pe2_set_mode(gp hwnd, int w, int h);
 void pe2_pump_events(void);
 void pe2_autoclick_frame(uint64_t f);

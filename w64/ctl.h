@@ -57,8 +57,13 @@ static int ehit(w64win *w, edt *e, int x, int y) { int lh = lineh(w), l = w->sty
 static void esb(w64win *w, edt *e) { if (!(w->style & 4)) return; int32_t r[4]; crect(w, r); int lh = lineh(w); int32_t si[7] = {28, 7, 0, ecount(e) - 1, r[3] / lh, e->topl}; if (w->style & 0x200000) setsi(w, 1, si, 1); }
 static void ecaret(w64win *w, edt *e) { int32_t r[4]; crect(w, r); int lh = lineh(w), l = eln(e, e->b), i = eline(e, l); int x = epx(w, e, i, e->b - i); int vis = imax(1, r[3] / lh); if (w->style & 4) { if (l < e->topl) e->topl = l; if (l >= e->topl + vis) e->topl = l - vis + 1; } int W_ = r[2] - e->ml - e->mr; if (x - e->sx > W_ - 2) e->sx = x - W_ + 2; if (x < e->sx) e->sx = x; esb(w, e); if (g_focus == w) { g_car.x = e->ml + x - e->sx; g_car.y = (w->style & 4 ? (l - e->topl) * lh : 0) + (w->style & 4 ? 0 : 1); blink(1); } inval(w, 0, 0, 0); }
 static void etext(w64win *w, const uint16_t *s, int k) { edt *e = w->ctl; int a = imin(e->a, e->b), b = imax(e->a, e->b); if (e->lim > 0 && e->n - (b - a) + k > e->lim) k = imax(0, e->lim - e->n + (b - a)); eput(e, a, b, s, k, 1); ecaret(w, e); cmdn(w, 0x400); cmdn(w, 0x300); }
+#if TARGET_OS_IOS
+static void clipput(const uint16_t *s, int n) { NSString *q = [NSString stringWithCharacters:s length:n]; q = [q stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]; on_main(^{ [UIPasteboard generalPasteboard].string = q; }); }
+static uint16_t *clipget(void) { __block NSString *q = nil; on_main(^{ q = [[UIPasteboard generalPasteboard].string copy]; }); if (!q) return 0; NSString *r = [[q stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\n" withString:@"\r\n"]; [q release]; return fromns(r); }
+#else
 static void clipput(const uint16_t *s, int n) { NSString *q = [NSString stringWithCharacters:s length:n]; q = [q stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]; NSPasteboard *p = [NSPasteboard generalPasteboard]; [p clearContents]; [p setString:q forType:NSPasteboardTypeString]; }
 static uint16_t *clipget(void) { NSString *q = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString]; if (!q) return 0; q = [[q stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\n" withString:@"\r\n"]; return fromns(q); }
+#endif
 CTL(p_edit) { edt *e = w->ctl; if (!e) { if (m == 0x81) { e = w->ctl = calloc(1, sizeof *e); e->cap = 64; e->t = calloc(64, 2); e->ml = e->mr = 2; uint64_t *cs = (uint64_t *)lp; if (w->t16) { eput(e, 0, 0, w->t16, wl(w->t16), 0); e->a = e->b = 0; e->mod = 0; } } return defp(w, m, wp, lp); } int lh, a, b; int32_t r[4]; int ro = w->style & 0x800, ml = w->style & 4; switch (m) {
     case 0x82: free(e->t); free(e->u); free(e); w->ctl = 0; return 0; case 0x30: stfont(w, wp); if (lp) ecaret(w, e); return 0; case 0x31: return (int64_t)w->font; case 0x87: return 0x89 | (ml ? 4 : 0); case 0xa: inval(w, 0, 1, 0); return 0; case 0x14: return 1;
     case 0xc: { const uint16_t *s = (const uint16_t *)lp; eput(e, 0, e->n, s ? s : u"", wl(s), 0); e->a = e->b = 0; e->mod = 0; e->topl = e->sx = 0; ecaret(w, e); if (!ml) { cmdn(w, 0x400); cmdn(w, 0x300); } return 1; } case 0xe: return e->n; case 0xd: { int n = imin((int)wp - 1, e->n); if (n < 0) return 0; memcpy((void *)lp, e->t, 2 * n); ((uint16_t *)lp)[n] = 0; return n; }
@@ -91,11 +96,40 @@ CTL(p_list) { lst *l = w->ctl; if (!l) { if (m == 0x81) { l = w->ctl = calloc(1,
     case 0xf: { uint8_t ps[72]; gdc *d = cbegin(w, ps); crect(w, r); gobj *br = colorbr(w, d, 0x134); uint32_t col = d->text; w64_rop_fill(d, 0, 0, r[2], r[3], br, 0xf00021); d->bkmode = 1; for (i = l->top; i < l->n && (i - l->top) * l->ih < r[3]; i++) { int y = (i - l->top) * l->ih, on = multi ? l->it[i].sel : l->cur == i; int32_t q[4] = {0, y, r[2], y + l->ih}; if (w->style & 0x30) { gdc s = *d; drawitem(w, d, 2, i, 1, (on ? 1 : 0) | (g_focus == w && l->cur == i ? 0x10 : 0), q, l->it[i].d); d->font = cfont(w); d->bkmode = 1; } else { if (on) fillc(d, 0, y, r[2], l->ih, 0xd77800); lbl(d, l->it[i].s, 3, y, r[2], y + l->ih, 0x824, on ? 0xffffff : col); } } w_user32_EndPaint(w, ps); return 0; } } return defp(w, m, wp, lp); }
 /* ---- COMBOBOX: its list opens as a Mac menu */
 typedef struct { lst l; w64win *ed; int drop, width; int64_t ud; } cmb;
+#if TARGET_OS_IOS
+static int popup_list(w64win *w, lst *l) {
+    UIViewController *vc = w64_ios_root_vc();
+    if (!vc || !l || l->n <= 0) return -1;
+    w64_surface_flush();
+    __block int r = -1;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+            for (int i = 0; i < l->n; i++) {
+                NSString *title = l->it[i].s ? ns(l->it[i].s) : [NSString stringWithFormat:@"%d", i + 1];
+                [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { (void)a; r = i; dispatch_semaphore_signal(sem); }]];
+            }
+            [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { (void)a; r = -1; dispatch_semaphore_signal(sem); }]];
+            if (ac.popoverPresentationController) {
+                UIView *sv = w64_view(w) ?: vc.view;
+                ac.popoverPresentationController.sourceView = sv;
+                ac.popoverPresentationController.sourceRect = CGRectMake(sv.bounds.size.width * 0.5, sv.bounds.size.height * 0.5, 1, 1);
+            }
+            [vc presentViewController:ac animated:YES completion:nil];
+        }
+    });
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    dispatch_release(sem);
+    return r;
+}
+#else
 @interface W64Pick : NSObject { @public int pk; } @end
 @implementation W64Pick
 - (void)pick:(NSMenuItem *)i { pk = (int)i.tag; }
 @end
 static int popup_list(w64win *w, lst *l) { __block int r = -1; int x, y; cscreen(w, &x, &y); double H = w64_screen().height; w64_surface_flush(); on_main(^{ @autoreleasepool { NSMenu *mn = [[NSMenu alloc] init]; mn.autoenablesItems = NO; W64Pick *p = [W64Pick new]; p->pk = -1; NSMenuItem *cur_ = nil; for (int i = 0; i < l->n; i++) { NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:l->it[i].s ? ns(l->it[i].s) : [NSString stringWithFormat:@"%d", i + 1] action:@selector(pick:) keyEquivalent:@""]; it.target = p; it.tag = i; if (i == l->cur) { it.state = NSControlStateValueOn; cur_ = it; } [mn addItem:it]; } mn.minimumWidth = w->rw; mn.font = [NSFont menuFontOfSize:12]; [mn popUpMenuPositioningItem:cur_ atLocation:NSMakePoint(x, H - y - (cur_ ? 2 : w->rh)) inView:nil]; r = p->pk; } }); return r; }
+#endif
 static void cbsel(w64win *w, cmb *c, int i) { c->l.cur = i >= 0 && i < c->l.n ? i : -1; if (c->ed) { const uint16_t *s = c->l.cur >= 0 ? c->l.it[c->l.cur].s : 0; wsend(c->ed, 0xc, 0, (int64_t)(s ? s : u"")); wsend(c->ed, 0xb1, 0, -1); } inval(w, 0, 1, 0); }
 static void cbdrop(w64win *w, cmb *c) { if (!c->l.n || c->drop) { cmdn(w, 7); cmdn(w, 8); return; } c->drop = 1; cmdn(w, 7); int i = popup_list(w, &c->l); c->drop = 0; if (!W(w)) return; if (i >= 0) { cbsel(w, c, i); cmdn(w, 9); cmdn(w, 8); cmdn(w, 1); } else { cmdn(w, 10); cmdn(w, 8); } }
 CTL(p_combo) { cmb *c = w->ctl; if (!c) { if (m == 0x81) { c = w->ctl = calloc(1, sizeof *c); c->l.cur = -1; c->l.ih = lineh(w); int h = lineh(w) + 8; w->rh = h; } return defp(w, m, wp, lp); } lst *l = &c->l; int i, ty = w->style & 3; int32_t r[4];

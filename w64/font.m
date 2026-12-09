@@ -1,6 +1,12 @@
 /* Windows fonts and text on Core Text. A font's glyph numbers are the Mac font's own. */
 #include "w64.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#import <ImageIO/ImageIO.h>
+#else
 #import <Cocoa/Cocoa.h>
+#endif
 #import <CoreText/CoreText.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,8 +16,17 @@
 static NSString *u16s(const uint16_t *s, int n) { if (n < 0) { n = 0; while (s[n]) n++; } return [NSString stringWithCharacters:s length:n]; }
 static NSString *face(NSString *f) { static NSDictionary *m; if (!m) m = [@{@"ms shell dlg": @"Arial", @"ms shell dlg 2": @"Arial", @"ms sans serif": @"Arial", @"segoe ui": @"Arial", @"tahoma": @"Tahoma", @"system": @"Arial", @"consolas": @"Menlo", @"courier": @"Courier New", @"lucida console": @"Menlo", @"calibri": @"Arial", @"cambria": @"Times New Roman", @"ms serif": @"Times New Roman", @"": @"Arial"} retain]; NSString *r = m[f.lowercaseString]; return r ? r : f; }
 static gobj *mkfont(int height, int weight, int italic, const uint16_t *fc) { @autoreleasepool { gobj *o = calloc(1, sizeof *o); o->kind = 4; int n = 0; while (fc && n < 31 && fc[n]) n++; NSString *req = fc ? u16s(fc, n) : @""; memcpy(o->face, fc ? fc : (const uint16_t *)"", n * 2); o->weight = weight ? weight : 400; o->italic = italic; o->height = height; NSString *fam = face(req);
+#if TARGET_OS_IOS
+    CTFontRef c = CTFontCreateWithName((CFStringRef)fam, 100.0, NULL);
+    CTFontSymbolicTraits tr = (italic ? kCTFontTraitItalic : 0) | (o->weight >= 600 ? kCTFontTraitBold : 0);
+    if (c && tr) { CTFontRef c2 = CTFontCreateCopyWithSymbolicTraits(c, 100.0, NULL, tr, tr); if (c2) { CFRelease(c); c = c2; } }
+    if (!c) { c = CTFontCreateWithName(CFSTR("Arial"), 100.0, NULL); if (c && tr) { CTFontRef c2 = CTFontCreateCopyWithSymbolicTraits(c, 100.0, NULL, tr, tr); if (c2) { CFRelease(c); c = c2; } } }
+    if (!c) c = (CTFontRef)CFRetain((CFTypeRef)[UIFont systemFontOfSize:100.0]);
+    double a = CTFontGetAscent(c) / 100, d = CTFontGetDescent(c) / 100; double em = height < 0 ? -height : height > 0 ? height / (a + d) : 12; CTFontRef r = CTFontCreateCopyWithAttributes(c, em, NULL, NULL); CFRelease(c); o->ct = (void *)r; o->em = em; o->asc = ceil(a * em); o->desc = ceil(d * em); o->lead = CTFontGetLeading(r); return o; } }
+#else
     NSFontManager *fm = [NSFontManager sharedFontManager]; NSFont *f = [fm fontWithFamily:fam traits:(italic ? NSItalicFontMask : 0) | (o->weight >= 600 ? NSBoldFontMask : 0) weight:o->weight >= 600 ? 9 : 5 size:100]; if (!f) f = [fm fontWithFamily:fam traits:0 weight:5 size:100]; if (!f) f = [NSFont fontWithName:fam size:100]; if (!f) f = [fm fontWithFamily:@"Arial" traits:o->weight >= 600 ? NSBoldFontMask : 0 weight:5 size:100]; if (!f) f = [NSFont systemFontOfSize:100];
     CTFontRef c = (CTFontRef)f; double a = CTFontGetAscent(c) / 100, d = CTFontGetDescent(c) / 100; double em = height < 0 ? -height : height > 0 ? height / (a + d) : 12; CTFontRef r = CTFontCreateCopyWithAttributes(c, em, NULL, NULL); o->ct = (void *)r; o->em = em; o->asc = ceil(a * em); o->desc = ceil(d * em); o->lead = CTFontGetLeading(r); return o; } }
+#endif
 static gobj *cur(gdc *d) { static gobj *def; if (!def) { static const uint16_t a[] = {'A', 'r', 'i', 'a', 'l', 0}; def = mkfont(-12, 400, 0, a); } return d && d->font ? d->font : def; }
 /* fonts a program carries (in its resources or beside it): registered for this process, then found by family name
    like an installed font */
@@ -46,12 +61,18 @@ static void logfont(const gobj *o, uint8_t *l) { memset(l, 0, 92); int32_t v[5] 
 static void tm(const gobj *o, uint8_t *t) { int32_t v[11] = {o->asc + o->desc, o->asc, o->desc, o->asc + o->desc - o->em > 0 ? o->asc + o->desc - o->em : 0, o->lead, o->em * 0.5, CTFontGetBoundingBox(o->ct).size.width, o->weight, 0, 96, 96}; UniChar x = 'x'; CGGlyph g; if (CTFontGetGlyphsForCharacters(o->ct, &x, &g, 1)) v[5] = lround(CTFontGetAdvancesForGlyphs(o->ct, kCTFontOrientationHorizontal, &g, NULL, 1)); memset(t, 0, 60); memcpy(t, v, 44); uint16_t c[4] = {32, 0xfffc, 31, 32}; memcpy(t + 44, c, 8); t[52] = o->italic; t[55] = (CTFontGetSymbolicTraits(o->ct) & kCTFontTraitMonoSpace ? 0 : 1) | 2 | 4 | 0x20; }
 G(GetTextMetricsW, int, gdc *d, uint8_t *t) { tm(cur(d), t); return 1; }
 G(GetTextMetricsA, int, gdc *d, uint8_t *t) { uint8_t w[60]; tm(cur(d), w); memcpy(t, w, 44); t[44] = 32; t[45] = 255; t[46] = 31; t[47] = 32; memcpy(t + 48, w + 52, 5); return 1; }
-G(GetOutlineTextMetricsW, uint32_t, gdc *d, uint32_t n, uint8_t *o) { @autoreleasepool { gobj *f = cur(d); NSString *nm = [(NSFont *)f->ct familyName]; int k = (int)nm.length; uint32_t need = 232 + (k + 1) * 2 * 3 + 16; if (!o) return need; if (n < 232) return 0; uint8_t b[232] = {0}; uint32_t sz = n < need ? n : need; memcpy(b, &sz, 4); tm(f, b + 4);
+G(GetOutlineTextMetricsW, uint32_t, gdc *d, uint32_t n, uint8_t *o) { @autoreleasepool { gobj *f = cur(d); NSString *nm = [(NSString *)CTFontCopyFamilyName(f->ct) autorelease]; int k = (int)nm.length; uint32_t need = 232 + (k + 1) * 2 * 3 + 16; if (!o) return need; if (n < 232) return 0; uint8_t b[232] = {0}; uint32_t sz = n < need ? n : need; memcpy(b, &sz, 4); tm(f, b + 4);
     int32_t v[] = {(int)f->em >= 0 ? (int)CTFontGetUnitsPerEm(f->ct) : 0, f->asc, -f->desc, f->lead, CTFontGetCapHeight(f->ct), CTFontGetXHeight(f->ct)}; memcpy(b + 96, v, 24); CGRect r = CTFontGetBoundingBox(f->ct); int32_t bx[4] = {r.origin.x, r.origin.y + r.size.height, r.origin.x + r.size.width, r.origin.y}; memcpy(b + 120, bx, 16); int32_t mac[3] = {f->asc, -f->desc, f->lead}; memcpy(b + 136, mac, 12); int32_t us[4] = {f->em / 14 + 1, f->em / 4, f->em / 14 + 1, CTFontGetUnderlinePosition(f->ct)}; memcpy(b + 184, us, 16); b[76] = f->weight >= 600 ? 0x20 : 0x40;
     if (n >= need) { uint16_t *q = (uint16_t *)(o + 232); uint64_t of[4] = {232, 232 + (k + 1) * 2, 232 + (k + 1) * 4, 232}; for (int j = 0; j < 2; j++) { [nm getCharacters:q + j * (k + 1) range:NSMakeRange(0, k)]; q[j * (k + 1) + k] = 0; } uint16_t *st = q + 2 * (k + 1); const char *rs = f->weight >= 600 ? "Bold" : "Regular"; int z = 0; for (; rs[z]; z++) st[z] = rs[z]; st[z] = 0; memcpy(b + 200, of, 32); } memcpy(o, b, 232); return sz; } }
 G(GetTextFaceW, int, gdc *d, int n, uint16_t *o) { gobj *f = cur(d); int k = 0; while (f->face[k]) k++; if (o) { if (k > n - 1) k = n - 1; memcpy(o, f->face, k * 2); o[k] = 0; } return k + 1; }
 G(EnumFontFamiliesExW, int, gdc *d, const uint8_t *lf, WINAPI64 int (*cb)(const uint8_t *, const uint8_t *, uint32_t, int64_t), int64_t lp, uint32_t fl) { @autoreleasepool { const uint16_t *want = (const uint16_t *)(lf + 28); NSArray *all = want[0] ? @[u16s(want, -1)] : [(NSArray *)CTFontManagerCopyAvailableFontFamilyNames() autorelease]; int r = 1;
-    for (NSString *fam in all) { if ([fam hasPrefix:@"."]) continue; if (want[0] && ![[NSFontManager sharedFontManager] availableMembersOfFontFamily:face(fam)].count) continue; uint16_t fc[32] = {0}; NSUInteger k = fam.length > 31 ? 31 : fam.length; [fam getCharacters:fc range:NSMakeRange(0, k)]; for (int bold = 0; bold < (want[0] ? 2 : 1); bold++) { gobj *o = mkfont(-32, bold ? 700 : 400, 0, fc); uint8_t e[348], t[100]; memset(e, 0, 348); logfont(o, e); memcpy(e + 92, fc, 64); const char *st = bold ? "Bold" : "Regular"; for (int i = 0; st[i]; i++) e[220 + 2 * i] = st[i]; const char *sc = "Western"; for (int i = 0; sc[i]; i++) e[284 + 2 * i] = sc[i]; memset(t, 0, 100); tm(o, t); uint32_t nt[4] = {bold ? 0x20 : 0x40, CTFontGetUnitsPerEm(o->ct), CTFontGetUnitsPerEm(o->ct), CTFontGetUnitsPerEm(o->ct) / 2}; memcpy(t + 60, nt, 16); uint32_t sig[6] = {0x3, 0, 0, 0, 0x1, 0}; memcpy(t + 76, sig, 24); r = GCALL(int, cb, 4, W32_LOW(e, sizeof e), W32_LOW(t, sizeof t), 4, lp); CFRelease(o->ct); free(o); if (!r) return r; } } return r; } }
+    for (NSString *fam in all) { if ([fam hasPrefix:@"."]) continue;
+#if TARGET_OS_IOS
+        if (want[0] && ![UIFont fontNamesForFamilyName:face(fam)].count) continue;
+#else
+        if (want[0] && ![[NSFontManager sharedFontManager] availableMembersOfFontFamily:face(fam)].count) continue;
+#endif
+        uint16_t fc[32] = {0}; NSUInteger k = fam.length > 31 ? 31 : fam.length; [fam getCharacters:fc range:NSMakeRange(0, k)]; for (int bold = 0; bold < (want[0] ? 2 : 1); bold++) { gobj *o = mkfont(-32, bold ? 700 : 400, 0, fc); uint8_t e[348], t[100]; memset(e, 0, 348); logfont(o, e); memcpy(e + 92, fc, 64); const char *st = bold ? "Bold" : "Regular"; for (int i = 0; st[i]; i++) e[220 + 2 * i] = st[i]; const char *sc = "Western"; for (int i = 0; sc[i]; i++) e[284 + 2 * i] = sc[i]; memset(t, 0, 100); tm(o, t); uint32_t nt[4] = {bold ? 0x20 : 0x40, CTFontGetUnitsPerEm(o->ct), CTFontGetUnitsPerEm(o->ct), CTFontGetUnitsPerEm(o->ct) / 2}; memcpy(t + 60, nt, 16); uint32_t sig[6] = {0x3, 0, 0, 0, 0x1, 0}; memcpy(t + 76, sig, 24); r = GCALL(int, cb, 4, W32_LOW(e, sizeof e), W32_LOW(t, sizeof t), 4, lp); CFRelease(o->ct); free(o); if (!r) return r; } } return r; } }
 static int glyphs(gobj *f, const uint16_t *s, int n, CGGlyph *g) { CTFontGetGlyphsForCharacters(f->ct, s, g, n); return n; }
 static int adv(gobj *f, CGGlyph g) { if (g == 0xffff) return 0; return (int)lround(CTFontGetAdvancesForGlyphs(f->ct, kCTFontOrientationHorizontal, &g, NULL, 1)); }
 G(GetGlyphIndicesW, uint32_t, gdc *d, const uint16_t *s, int n, uint16_t *o, uint32_t fl) { glyphs(cur(d), s, n, o); if (fl & 1) for (int i = 0; i < n; i++) if (!o[i]) o[i] = 0xffff; return n; }
@@ -148,6 +169,20 @@ static uint32_t upm(uint32_t v) { uint32_t a = v >> 24; if (a == 255 || !a) retu
 static gpimg *gp_decode(const void *data, size_t n) {
     if (!data || !n) return 0;
     @autoreleasepool {
+#if TARGET_OS_IOS
+        CGImageSourceRef src = CGImageSourceCreateWithData((CFDataRef)[NSData dataWithBytes:data length:n], NULL);
+        CGImageRef ci = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+        if (src) CFRelease(src);
+        if (!ci) return 0;
+        gpimg *m = gp_new((int)CGImageGetWidth(ci), (int)CGImageGetHeight(ci), 0x26200A); if (!m) { CGImageRelease(ci); return 0; }
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(m->b->bits, m->w, m->h, 8, m->w * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGColorSpaceRelease(cs); if (!c) { CGImageRelease(ci); w_gdi32_DeleteObject(m->b); free(m); return 0; }
+        CGContextSetBlendMode(c, kCGBlendModeCopy); CGContextDrawImage(c, CGRectMake(0, 0, m->w, m->h), ci); CGContextRelease(c);
+        if (!CGImageGetAlphaInfo(ci) || CGImageGetAlphaInfo(ci) == kCGImageAlphaNoneSkipLast || CGImageGetAlphaInfo(ci) == kCGImageAlphaNoneSkipFirst) m->fmt = 0x22009;
+        CGImageRelease(ci);
+        return m;
+#else
         NSBitmapImageRep *r = [NSBitmapImageRep imageRepWithData:[NSData dataWithBytes:data length:n]]; CGImageRef ci = r.CGImage; if (!ci) return 0;
         gpimg *m = gp_new((int)CGImageGetWidth(ci), (int)CGImageGetHeight(ci), 0x26200A); if (!m) return 0;
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -156,6 +191,7 @@ static gpimg *gp_decode(const void *data, size_t n) {
         CGContextSetBlendMode(c, kCGBlendModeCopy); CGContextDrawImage(c, CGRectMake(0, 0, m->w, m->h), ci); CGContextRelease(c);
         if (!CGImageGetAlphaInfo(ci) || CGImageGetAlphaInfo(ci) == kCGImageAlphaNoneSkipLast || CGImageGetAlphaInfo(ci) == kCGImageAlphaNoneSkipFirst) m->fmt = 0x22009;
         return m;
+#endif
     }
 }
 /* a COM method of a program's object: 64-bit vtables hold pointers, 32-bit ones guest addresses */
@@ -252,9 +288,25 @@ W64(gdiplus, GdipGetImageEncoders, int, uint32_t n, uint32_t sz, uint8_t *o) {
 W64(gdiplus, GdipSaveImageToStream, int, gpimg *m, void **st, const uint8_t *clsid, const void *params) {
     if (!GI(m) || !st || !clsid || memcmp(clsid + 1, g_encclsid + 1, 15)) return 2; int t = -1; for (int i = 0; i < 5; i++) if (clsid[0] == g_enc[i].last) t = g_enc[i].type; if (t < 0) return 2;
     @autoreleasepool {
+#if TARGET_OS_IOS
+        static const CFStringRef utis[5] = { CFSTR("public.tiff"), CFSTR("com.microsoft.bmp"), CFSTR("com.compuserve.gif"), CFSTR("public.jpeg"), CFSTR("public.png") };
+        uint8_t *rgba = malloc((size_t)m->w * m->h * 4); if (!rgba) return 7;
+        for (int y = 0, i = 0; y < m->h; y++) { const uint32_t *row = gp_row(m, y); for (int x = 0; x < m->w; x++, i++) { uint32_t v = m->raw && !m->ng ? row[x] : upm(row[x]); rgba[4*i] = v >> 16; rgba[4*i+1] = v >> 8; rgba[4*i+2] = v; rgba[4*i+3] = v >> 24; } }
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef cg = CGBitmapContextCreate(rgba, m->w, m->h, 8, m->w * 4, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGImageRef img = cg ? CGBitmapContextCreateImage(cg) : NULL;
+        CGContextRelease(cg); CGColorSpaceRelease(cs); free(rgba);
+        if (!img) return 7;
+        NSMutableData *out = [NSMutableData data];
+        CGImageDestinationRef dst = CGImageDestinationCreateWithData((CFMutableDataRef)out, utis[t], 1, NULL);
+        int ok = 0; if (dst) { CGImageDestinationAddImage(dst, img, NULL); ok = CGImageDestinationFinalize(dst); CFRelease(dst); }
+        CGImageRelease(img);
+        if (!ok || !out.length) return 7;
+#else
         NSBitmapImageRep *r = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:0 pixelsWide:m->w pixelsHigh:m->h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bitmapFormat:NSBitmapFormatAlphaNonpremultiplied bytesPerRow:m->w * 4 bitsPerPixel:32] autorelease];
         uint8_t *d = r.bitmapData; for (int y = 0, i = 0; y < m->h; y++) { const uint32_t *row = gp_row(m, y); for (int x = 0; x < m->w; x++, i++) { uint32_t v = m->raw && !m->ng ? row[x] : upm(row[x]); d[4*i] = v >> 16; d[4*i+1] = v >> 8; d[4*i+2] = v; d[4*i+3] = v >> 24; } }
         NSData *out = [r representationUsingType:(NSBitmapImageFileType)t properties:@{}]; if (!out) return 7;   /* Win32Error */
+#endif
         WINAPI64 uint32_t (*wr)(void *, const void *, uint32_t, uint32_t *) = ((void **)*st)[4]; uint32_t put = 0;
         return GCALL(uint32_t, wr, 4, (void *)st, out.bytes, (uint32_t)out.length, &put) ? 7 : 0;
     }
