@@ -34,6 +34,12 @@ python3 tools/build_ios.py /path/to/game build/MyGame MyGame.exe --auto \
 - For a **32-bit Steam game** that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac (or `--prepare-wifi` for live verification over Wi-Fi). Without either, Steam calls fail straight away: the build tool warns, and when the game stops the app shows why. Pass `--steam-appid 0` for a Steam game that runs without Steam.
 - For a **64-bit Windows program** that you also want to test in Xcode's **iPad Simulator** without signing, add `--sdk both` (or `--sdk iphonesimulator`). You can pass a relative executable path such as `x64/MyGame.exe` to select a specific build inside subfolders.
 - The example generates an iPad app. Add `--device-family universal` to include iPhone support.
+- The build lifts and compiles in parallel: one job per CPU core, but at most one per 2 GB of memory, since lifting a big program takes that much. To choose the number yourself, set `DAISY_JOBS`, for example `DAISY_JOBS=4 python3 tools/build_ios.py …`.
+- If you change the build tool itself, run its unit tests. They need neither Xcode nor game files:
+
+  ```sh
+  python3 -m unittest discover -s tests/ios -v
+  ```
 
 A physical iPhone or iPad requires **Developer Mode** enabled (**Settings → Privacy & Security → Developer Mode**) and a signed, provisioned app. Sign in with your Apple Account in **Xcode → Settings**, open `build/MyGame/MyGame.xcodeproj`, and select your team under **Signing & Capabilities** with automatic signing enabled. Select your device and press **⌘R** to build, sign, install, and run. *(Free Apple Accounts work for development signing but require re-signing every 7 days; a paid Apple Developer account signs for 1 year.)*
 
