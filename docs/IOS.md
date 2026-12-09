@@ -1,6 +1,6 @@
 # DAISY for iOS / iPadOS
 
-This fork extends [DAISY](https://github.com/nullmoth/daisy) with an isolated iOS / iPadOS backend (`ios/`) and build tool (`tools/build_ios.py`) for converting legally owned **32-bit Windows games** into native `arm64` iPadOS / iOS Xcode projects—**with no JIT required**—alongside an early **64-bit Windows (`PE32+` / `w64`)** Milestone 1 probe (`tests/ipados64/`).
+This fork extends [DAISY](https://github.com/nullmoth/daisy) with an isolated iOS / iPadOS backend (`ios/`) and build tool (`tools/build_ios.py`) for converting legally owned **32-bit Windows games** into native `arm64` iPadOS / iOS Xcode projects—**with no JIT required**. Early bring-up for **64-bit Windows (`PE32+` / `w64`)** is also tracked via a standalone loader/VA probe (`tests/ipados64/`), though 64-bit app conversion is not wired into `ios/` or `tools/build_ios.py` yet.
 
 ## How It Works
 
@@ -35,11 +35,11 @@ For a Steam game that requires Steam at launch, add `--provision-steam` to verif
 
 Then open `build/MyGame/MyGame.xcodeproj` in Xcode, pick your Development Team and connected iPad, and click **Run**.
 
-## 64-bit Windows (`PE32+` / `w64`) — Experimental
+## 64-bit Windows (`PE32+` / `w64`) — Early Bring-Up
 
-Upstream DAISY already lifts 64-bit Windows (`PE32+`) executables to native `arm64` C via `pe2mac/lift_a64.py` and `w64/a64glue.c`. This fork adds iOS support to `w64/a64glue.c` (`vm_allocate(VM_FLAGS_FIXED)` image mapping, 8 MiB per-thread stack, stderr error logging) and `w64/w64.h` (`UIScreen` dimensions), validated by **`tests/ipados64/DaisyProbe64.xcodeproj`**.
+Upstream DAISY already lifts 64-bit Windows (`PE32+`) executables to native `arm64` C via `pe2mac/lift_a64.py` and `w64/a64glue.c`. As Milestone 1 bring-up, this fork adds iOS support to `w64/a64glue.c` (`vm_allocate(VM_FLAGS_FIXED)` image mapping, 8 MiB per-thread stack, stderr error logging) and `w64/w64.h` (`UIScreen` dimensions), exercised by **`tests/ipados64/DaisyProbe64.xcodeproj`**. Full 64-bit UIKit/Metal/audio integration and `tools/build_ios.py` support are not implemented yet.
 
-Unlike 32-bit apps, `DaisyProbe64` supports **both physical iPad (`iphoneos`) and iPad Simulator (`iphonesimulator`)**:
+Unlike the current 32-bit Xcode targets (`DaisyProbe` and `tools/build_ios.py`), `DaisyProbe64` is configured for **both physical iPad (`iphoneos`) and iPad Simulator (`iphonesimulator`)**:
 
 ```bash
 # Headless build checks (no signing required):
@@ -52,9 +52,10 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
 ```
 
-See [tests/ipados64/README.md](../tests/ipados64/README.md) for details on the fixed VA survey (`5 GiB`–`1024 GiB`), lifted `PE32+` + `a64thunks` execution, and on-demand Signal/SEH PC-redirect probe. (Note: iPad Simulator runs on the macOS kernel and reflects macOS VA limits; physical iPad testing is needed to confirm real iPadOS VA ceilings before wiring 64-bit UIKit/Metal and `tools/build_ios.py` support.)
+See [tests/ipados64/README.md](../tests/ipados64/README.md) for details on the fixed VA survey (`5 GiB`–`1024 GiB`), lifted `PE32+` + `a64thunks` execution, and on-demand Signal/SEH PC-redirect probe. (Note: iPad Simulator runs on the macOS kernel and reflects macOS VA limits; `DaisyProbe64` compiles for both SDKs and its probe logic has been verified on an Apple Silicon Mac host, while physical iPad testing is still needed to confirm real iPadOS VA ceilings before wiring 64-bit UIKit/Metal and `tools/build_ios.py` support.)
 
 ## Scope & License
 
-- **Targets:** 32-bit Windows games (`x86` → `arm64` via `lift_a64.py` + `ios/` backend). 64-bit Windows (`PE32+` / `w64/`) also lifts to native `arm64` via `pe2mac/lift_a64.py` + `w64/a64glue.c`; initial iPadOS/Simulator validation is in `tests/ipados64/DaisyProbe64.xcodeproj`.
+- **32-bit Windows (`x86` → `arm64`):** Primary target—supported end-to-end via `pe2mac/lift_a64.py`, the `ios/` backend, and `tools/build_ios.py`.
+- **64-bit Windows (`PE32+` / `w64` → `arm64`):** Early bring-up only—core `w64/a64glue.c` iOS patches and `tests/ipados64/DaisyProbe64.xcodeproj` probe; no UIKit/Metal/audio backend or `tools/build_ios.py` support yet.
 - **License:** Inherited from upstream DAISY (**PolyForm Noncommercial 1.0.0**). Personal/non-commercial use only; never redistribute game assets or bypass copy protection/DRM.
