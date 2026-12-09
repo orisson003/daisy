@@ -156,15 +156,6 @@ static void *guest64ThreadMain(void *arg) {
         }
         av[ac] = NULL;
 
-        char mapErr[256] = {0};
-        if (w64_map_images(mapErr, sizeof mapErr) != 0) {
-            reportStatus([NSString stringWithFormat:@"Memory mapping failed:\n%s\n\nTry rebuilding with a different --base64 address.",
-                          mapErr[0] ? mapErr : "unable to map 64-bit Windows image"]);
-            free(copy);
-            return NULL;
-        }
-
-        w64_init();
         int last = 0;
         while (app_mods[last] && app_mods[last + 1]) last++;
         if (!app_mods[last]) {
@@ -172,6 +163,23 @@ static void *guest64ThreadMain(void *arg) {
             free(copy);
             return NULL;
         }
+
+        char mapErr[256] = {0};
+        if (w64_map_images(mapErr, sizeof mapErr) != 0) {
+            const w64_mod *mainMod = app_mods[last];
+            size_t mlen = mainMod ? strlen(mainMod->name) : 0;
+            BOOL isMainExe = mlen > 0 && strncmp(mapErr, mainMod->name, mlen) == 0 && mapErr[mlen] == ':'
+                             && mainMod->base >= 0x100000000ULL;
+            NSString *hint = isMainExe
+                ? @"This is the main executable's preferred ImageBase, which --base64 does not move. Run DaisyProbe64 on this device to check available 64-bit virtual address ranges."
+                : @"Try rebuilding with a different --base64 address (run DaisyProbe64 on this device to check available 64-bit virtual address ranges).";
+            reportStatus([NSString stringWithFormat:@"Memory mapping failed:\n%s\n\n%@",
+                          mapErr[0] ? mapErr : "unable to map 64-bit Windows image", hint]);
+            free(copy);
+            return NULL;
+        }
+
+        w64_init();
         w64_prepare(app_mods[last], ac, av);
         for (int i = 0; i < last; i++) {
             if (w64_load(app_mods[i])) {

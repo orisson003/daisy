@@ -72,32 +72,34 @@ def is_pe64(path):
 
 
 def find_exe(gamedir, name):
-    """Locate a Windows binary inside gamedir, supporting relative paths (e.g. x64/App.exe) and x64/ folders."""
+    """Locate a Windows binary inside gamedir.
+
+    - If `name` includes a directory component (e.g. `x64/App.exe`), resolve that exact relative path
+      (case-insensitively) and fail if it does not exist rather than silently picking another copy.
+    - If `name` is a bare filename, search `gamedir` (including `x64/` and `Win64/`), preferring the
+      shallowest match.
+    """
     norm = name.replace("\\", "/").lstrip("/")
     direct = os.path.join(gamedir, norm)
     if os.path.isfile(direct):
         return direct
-    # Case-insensitive resolution of a relative path with directory components.
     if "/" in norm:
         cur = gamedir
-        ok = True
         for part in norm.split("/"):
             if not part or part == ".":
                 continue
             try:
                 entries = os.listdir(cur)
             except OSError:
-                ok = False
-                break
+                raise SystemExit(f"{name} not in {gamedir}")
             match = next((e for e in entries if e.lower() == part.lower()), None)
             if not match:
-                ok = False
-                break
+                raise SystemExit(f"{name} not in {gamedir}")
             cur = os.path.join(cur, match)
-        if ok and os.path.isfile(cur):
+        if os.path.isfile(cur):
             return cur
-    # Walk gamedir (including x64/ and Win64/), preferring shallowest match.
-    target = os.path.basename(norm).lower()
+        raise SystemExit(f"{name} not in {gamedir}")
+    target = norm.lower()
     best = None
     for root, dirs, files in os.walk(gamedir):
         depth = 0 if root == gamedir else os.path.relpath(root, gamedir).count(os.sep) + 1
