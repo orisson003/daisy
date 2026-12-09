@@ -16,6 +16,7 @@
 
 extern const w64_mod *const app_mods[];
 extern void w64_prepare(const w64_mod *, int, char **);
+extern int w64_map_images(char *err, size_t errcap);
 extern void w64_ios_handle_presses(NSSet<UIPress *> *presses, BOOL down);
 
 __attribute__((weak)) const char *daisy64_ios_app_name = NULL;
@@ -154,6 +155,14 @@ static void *guest64ThreadMain(void *arg) {
             for (char *t = strtok(copy, ","); t && ac < 63; t = strtok(NULL, ",")) av[ac++] = t;
         }
         av[ac] = NULL;
+
+        char mapErr[256] = {0};
+        if (w64_map_images(mapErr, sizeof mapErr) != 0) {
+            reportStatus([NSString stringWithFormat:@"Memory mapping failed:\n%s\n\nTry rebuilding with a different --base64 address.",
+                          mapErr[0] ? mapErr : "unable to map 64-bit Windows image"]);
+            free(copy);
+            return NULL;
+        }
 
         w64_init();
         int last = 0;

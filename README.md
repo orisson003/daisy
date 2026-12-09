@@ -32,7 +32,7 @@ python3 tools/build_ios.py /path/to/game build/MyGame MyGame.exe --auto \
 ```
 
 - For a **32-bit Steam game** that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac.
-- For a **64-bit Windows program** that you also want to test in Xcode's **iPad Simulator** without signing, add `--sdk both` (or `--sdk iphonesimulator`).
+- For a **64-bit Windows program** that you also want to test in Xcode's **iPad Simulator** without signing, add `--sdk both` (or `--sdk iphonesimulator`). You can pass a relative executable path such as `x64/MyGame.exe` to select a specific build inside subfolders.
 - The example generates an iPad app. Add `--device-family universal` to include iPhone support.
 
 A physical iPhone or iPad requires **Developer Mode** enabled (**Settings → Privacy & Security → Developer Mode**) and a signed, provisioned app. Sign in with your Apple Account in **Xcode → Settings**, open `build/MyGame/MyGame.xcodeproj`, and select your team under **Signing & Capabilities** with automatic signing enabled. Select your device and press **⌘R** to build, sign, install, and run. *(Free Apple Accounts work for development signing but require re-signing every 7 days; a paid Apple Developer account signs for 1 year.)*
@@ -50,12 +50,13 @@ xcodebuild -project build/MyGame/MyGame.xcodeproj -scheme MyGame \
 
 Use **⌘R** in Xcode to install and run the app. For future builds, pass `--team-id YOUR_TEAM_ID` to the generator to save the team in the project. See [docs/IOS.md](docs/IOS.md) for full options (Wi-Fi pairing, cutscenes, device families, and headless `xcodebuild` checks).
 
-### 2. Try the zero-setup loader probes (`DaisyProbe` & `DaisyProbe64`)
+### 2. Try the zero-setup demos & probes (`DaisyProbe`, `DaisyProbe64`, & `Counter64`)
 
-If you want to test the AOT memory layout and PE loader without supplying your own game files, two self-authored test apps are checked in:
+If you want to test the AOT memory layout, PE loader, and GUI/touch/storage pipeline without supplying your own game files, three self-authored test apps are checked in:
 
-- **32-bit (`DaisyProbe`):** [Build and run `DaisyProbe`](tests/ipados/README.md#build-and-run) on a paired iPad to verify the 4 GB guest window, 32-bit PE loader, and Win32 import calls using a bundled 3 KB fixture.
-- **64-bit early bring-up (`DaisyProbe64`):** [Build and run `DaisyProbe64`](tests/ipados64/README.md#build--run) in Xcode on **iPad Simulator** (no signing required) or a physical **iPad** (for real iPadOS virtual-address measurements). It exercises upstream Daisy's 64-bit Arm64 lifter (`pe2mac/lift_a64.py`) and iOS-patched `w64/a64glue.c` by surveying fixed 64-bit VA bases (`5 GiB`–`1024 GiB`), running a lifted 2 KB `PE32+` fixture with `a64thunks` and `a64_cb()`, and testing `SIGSEGV`/`SIGBUS` PC redirection on demand.
+- **32-bit loader probe (`DaisyProbe`):** [Build and run `DaisyProbe`](tests/ipados/README.md#build-and-run) on a paired iPad to verify the 4 GB guest window, 32-bit PE loader, and Win32 import calls using a bundled 3 KB fixture.
+- **64-bit VA & signal probe (`DaisyProbe64`):** [Build and run `DaisyProbe64`](tests/ipados64/README.md#build--run) in Xcode on **iPad Simulator** (no signing required) or a physical **iPad** (for real iPadOS virtual-address measurements). It surveys fixed 64-bit VA bases (`5 GiB`–`1024 GiB`), runs a lifted 2 KB `PE32+` fixture with `a64thunks` and `a64_cb()`, and tests `SIGSEGV`/`SIGBUS` PC redirection on demand.
+- **64-bit GUI tap-counter demo (`Counter64`):** Convert the bundled 6 KB self-authored 64-bit Windows GUI program ([`tests/ipados64/demo/`](tests/ipados64/demo/README.md)) directly through Quick Start (`python3 tools/build_ios.py tests/ipados64/demo/data build/Counter64 counter64.exe --auto --name Counter64 --sdk both`) to test window creation, GDI/CoreText rendering, touch tap counting, and persistent `counter.txt` save/restore across relaunches on iPad Simulator or a physical iPad.
 
 ## Support & Verification Status
 

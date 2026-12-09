@@ -55,10 +55,17 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   xcodebuild -project build/MyApp64/MyApp64.xcodeproj -scheme MyApp64 \
-  -sdk iphonesimulator -arch arm64 CODE_SIGNING_ALLOWED=NO build
+  -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build
 ```
 
-For standalone VA-ceiling and signal PC-redirect testing without your own 64-bit executable, see [tests/ipados64/README.md](../tests/ipados64/README.md) (`DaisyProbe64.xcodeproj`). *(Note: iPad Simulator uses the macOS kernel and reflects macOS VA limits; use `--base64 0x...` in `build_ios.py` if a physical iPad's VA ceiling requires a lower relocated DLL base than the default `0x10000000000`.)*
+You can also try the bundled self-authored 64-bit Windows GUI tap-counter demo ([tests/ipados64/demo/README.md](../tests/ipados64/demo/README.md)):
+
+```bash
+python3 tools/build_ios.py tests/ipados64/demo/data build/Counter64 counter64.exe --auto \
+  --name Counter64 --sdk both
+```
+
+For standalone VA-ceiling and signal PC-redirect testing without your own 64-bit executable, see [tests/ipados64/README.md](../tests/ipados64/README.md) (`DaisyProbe64.xcodeproj`). *(Note: generated 64-bit apps define `DAISY_EXTERNAL_W64_IMAGES=1` so any fixed-VA mapping failure is shown directly on screen in `ios/AppHost64.m` rather than exiting silently before UIKit launches; use `--base64 0x...` in `build_ios.py` if a physical iPad's VA ceiling requires a lower relocated DLL base than the default `0x10000000000`.)*
 
 ## Scope & License
 

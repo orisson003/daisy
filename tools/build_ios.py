@@ -71,6 +71,50 @@ def is_pe64(path):
     return struct.unpack_from("<H", b, pe + 24)[0] == 0x20b
 
 
+def find_exe(gamedir, name):
+    """Locate a Windows binary inside gamedir, supporting relative paths (e.g. x64/App.exe) and x64/ folders."""
+    norm = name.replace("\\", "/").lstrip("/")
+    direct = os.path.join(gamedir, norm)
+    if os.path.isfile(direct):
+        return direct
+    # Case-insensitive resolution of a relative path with directory components.
+    if "/" in norm:
+        cur = gamedir
+        ok = True
+        for part in norm.split("/"):
+            if not part or part == ".":
+                continue
+            try:
+                entries = os.listdir(cur)
+            except OSError:
+                ok = False
+                break
+            match = next((e for e in entries if e.lower() == part.lower()), None)
+            if not match:
+                ok = False
+                break
+            cur = os.path.join(cur, match)
+        if ok and os.path.isfile(cur):
+            return cur
+    # Walk gamedir (including x64/ and Win64/), preferring shallowest match.
+    target = os.path.basename(norm).lower()
+    best = None
+    for root, dirs, files in os.walk(gamedir):
+        depth = 0 if root == gamedir else os.path.relpath(root, gamedir).count(os.sep) + 1
+        if depth >= 4:
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(d for d in dirs if d.lower() not in ("_commonredist", "redist", "sdk", "linux64", "osx64"))
+        for f in sorted(files):
+            if f.lower() == target:
+                cand = (depth, os.path.join(root, f))
+                if best is None or cand[0] < best[0]:
+                    best = cand
+    if best:
+        return best[1]
+    raise SystemExit(f"{name} not in {gamedir}")
+
+
 def lift_and_compile_ios(job):
     path, pfx, base, out, sdk, min_ios, dev_dir = job
     o, d = out + ".ios.o", out + ".a64"
@@ -221,7 +265,8 @@ def _pbx_str(s):
 def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id,
                     sources, resources, guest_lib, runtime_dir, ios_dir,
                     extra_frameworks=None, extra_header_paths=None, preproc_defs=None,
-                    other_ldflags=None, supported_platforms="iphoneos", sdk_guest_libs=None):
+                    other_ldflags=None, supported_platforms="iphoneos", sdk_guest_libs=None,
+                    sdkroot="iphoneos"):
     proj_dir = os.path.join(outdir, f"{app_name}.xcodeproj")
     os.makedirs(proj_dir, exist_ok=True)
 
@@ -321,10 +366,13 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         ),
         "PRODUCT_BUNDLE_IDENTIFIER": bundle_id,
         "PRODUCT_NAME": "$(TARGET_NAME)",
-        "SDKROOT": "iphoneos",
+        "SDKROOT": sdkroot,
         "SUPPORTED_PLATFORMS": supported_platforms,
         "TARGETED_DEVICE_FAMILY": dev_fam,
     }
+    if "iphonesimulator" in supported_platforms:
+        common_target["ARCHS[sdk=iphonesimulator*]"] = "arm64"
+        common_target["EXCLUDED_ARCHS[sdk=iphonesimulator*]"] = "x86_64"
     if sdk_guest_libs:
         for sdk_key, lib_path in sdk_guest_libs.items():
             rel_lib = os.path.relpath(lib_path, outdir)
@@ -415,7 +463,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
     out.append("/* End PBXSourcesBuildPhase section */")
 
     out.append("/* Begin XCBuildConfiguration section */")
-    proj_common = {"ALWAYS_SEARCH_USER_PATHS": "NO", "CLANG_ENABLE_MODULES": "YES", "SDKROOT": "iphoneos"}
+    proj_common = {"ALWAYS_SEARCH_USER_PATHS": "NO", "CLANG_ENABLE_MODULES": "YES", "SDKROOT": sdkroot}
     for cid, cname, sett in [
         (proj_dbg, "Debug", proj_common),
         (proj_rel, "Release", proj_common),
@@ -555,12 +603,11 @@ def _gen_thunk64(job):
     return src, out, r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
-def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir):
+def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_path):
     from pe2mac import pe64, lift_a64
     from anticheat import AC
 
     print("Detected 64-bit Windows executable (PE32+ / w64).")
-    exe_path = daisy_build.find(gamedir, args.exe)
     exe_dir = os.path.dirname(exe_path)
     exe_base = os.path.basename(exe_path).lower()
 
@@ -608,7 +655,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir):
         visit(exe_base)
     else:
         for d in args.dlls:
-            dp = daisy_build.find(gamedir, d)
+            dp = find_exe(exe_dir, d) if os.path.exists(os.path.join(exe_dir, d)) else find_exe(gamedir, d)
             dn = os.path.basename(dp).lower()
             files[dn] = dp
             visit(dn)
@@ -777,21 +824,25 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir):
         flags = "-fno-objc-arc -w" if p.endswith(".m") else "-w"
         sources.append((p, flags))
 
-    supported = "iphoneos iphonesimulator" if args.sdk in ("both", "iphonesimulator") else "iphoneos"
+    supported = " ".join(sdk_modes)
+    sdkroot = "iphonesimulator" if args.sdk == "iphonesimulator" else "iphoneos"
     single_lib = None if len(sdk_guest_libs) > 1 else next(iter(sdk_guest_libs.values()))
     proj_dir = write_xcodeproj(
         outdir, app_name, bundle_id, args.min_ios, args.device_family, args.team_id,
         sources, resources, single_lib, rt_dir, ios_dir,
         extra_frameworks=IOS64_EXTRA_FRAMEWORKS,
         extra_header_paths=[HERE, w64_dir],
-        preproc_defs=[],
+        preproc_defs=["DAISY_EXTERNAL_W64_IMAGES=1"],
         other_ldflags=([] if len(sdk_guest_libs) > 1 else [f"-Wl,-force_load,$(SRCROOT)/{os.path.relpath(single_lib, outdir)}"]),
         supported_platforms=supported,
         sdk_guest_libs=(sdk_guest_libs if len(sdk_guest_libs) > 1 else None),
+        sdkroot=sdkroot,
     )
     print(f"Generated 64-bit Xcode project: {proj_dir}")
-    if "iphonesimulator" in sdk_modes:
+    if args.sdk == "both":
         print(f"Next: open {proj_dir} in Xcode (choose iPad Simulator or a paired iPad) and press Run.")
+    elif args.sdk == "iphonesimulator":
+        print(f"Next: open {proj_dir} in Xcode (choose iPad Simulator) and press Run.")
     else:
         print(f"Next: open {proj_dir} in Xcode (select your Development Team & iPad) and press Run.")
 
@@ -829,16 +880,17 @@ def main():
     dev_dir = env.get("DEVELOPER_DIR", "")
     print(f"Using iOS SDK: {sdk}")
 
-    exe_path = daisy_build.find(gamedir, args.exe)
+    exe_path = find_exe(gamedir, args.exe)
     if is_pe64(exe_path):
-        build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir)
+        build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_path)
         return
 
+    exe_basename = os.path.basename(exe_path)
     dlls = list(args.dlls)
     optional = set()
     if args.auto or dlls == ["--auto"]:
         vc = daisy_build.add_vc32(gamedir)
-        need, opt = daisy_build.auto_modules(gamedir, args.exe)
+        need, opt = daisy_build.auto_modules(gamedir, exe_basename)
         need += [d for d in vc if d not in need and d not in opt]
         # Skip steam_api.dll lifting when handled by ios/steam_ios.m.
         dlls = [d for d in (need + opt) if d.lower() != "steam_api.dll"]
@@ -847,12 +899,12 @@ def main():
 
     jobs, regs, base = [], [], 0x01000000
     exe_lo = exe_hi = 0
-    for name in [args.exe] + dlls:
-        path = daisy_build.find(gamedir, name)
+    for idx, name in enumerate([exe_basename] + dlls):
+        path = exe_path if idx == 0 else daisy_build.find(gamedir, name)
         b = open(path, "rb").read(4096)
         pe = struct.unpack_from("<I", b, 0x3c)[0]
         size = struct.unpack_from("<I", b, pe + 24 + 56)[0]
-        if name == args.exe:
+        if idx == 0:
             mb = struct.unpack_from("<I", b, pe + 24 + 28)[0]
             exe_lo, exe_hi = mb, mb + size
         else:
@@ -897,7 +949,6 @@ def main():
                             "--app-id", str(steam_appid), "--out-dir", helper_dir, "--prepare-wifi"], check=True)
 
     movies_dir_name = os.path.basename(os.path.abspath(args.movies_dir)) if args.movies_dir else "Films"
-    exe_basename = os.path.basename(daisy_build.find(gamedir, args.exe))
     manifest_c = write_manifest(outdir, app_name, bundle_id, exe_basename, regs, jobs, steam_appid, movies_dir_name)
     write_info_plist(outdir, app_name, bundle_id, steam_appid)
 

@@ -75,10 +75,12 @@ def main():
         return "\n".join(lines)
 
     common_t = {
+        "ARCHS[sdk=iphonesimulator*]": "arm64",
         "CLANG_ENABLE_OBJC_ARC": "YES",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_DEBUG_DYLIB": "NO",
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "x86_64",
         "GCC_PREPROCESSOR_DEFINITIONS": ["$(inherited)", "DAISY_EXTERNAL_W64_IMAGES=1"],
         "HEADER_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)", "$(SRCROOT)/guest", "$(SRCROOT)/../../w64", "$(SRCROOT)/../../runtime/arm64"],
         "INFOPLIST_FILE": "Info.plist",
