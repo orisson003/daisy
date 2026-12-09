@@ -18,22 +18,72 @@ import struct
 import subprocess
 import sys
 
-try:
-    import capstone  # noqa: F401
-except ImportError:
-    for _cand in (
-        "/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3",
-        os.path.expanduser("~/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3"),
-    ):
-        if os.path.isfile(_cand) and os.path.realpath(sys.executable) != os.path.realpath(_cand):
-            os.execv(_cand, [_cand] + sys.argv)
-    raise SystemExit("Python package 'capstone' is required (or install DAISY.app in /Applications).")
+
+def ensure_capstone():
+    """The lifter needs capstone: without it, rerun this script with DAISY.app's Python, which has it."""
+    try:
+        import capstone  # noqa: F401
+    except ImportError:
+        for cand in (
+            "/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3",
+            os.path.expanduser("~/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3"),
+        ):
+            if os.path.isfile(cand) and os.path.realpath(sys.executable) != os.path.realpath(cand):
+                os.execv(cand, [cand] + sys.argv)
+        raise SystemExit("Python package 'capstone' is required (or install DAISY.app in /Applications).")
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tools"))
 
 import build as daisy_build  # noqa: E402
+
+
+def c_str(s):
+    """A C string literal for s (UTF-8), safe whatever it holds: quotes, backslashes, newlines, '?' or non-ASCII."""
+    out = []
+    for b in str(s).encode("utf-8", "surrogateescape"):
+        ch = chr(b)
+        if 0x20 <= b < 0x7f and ch not in '"\\?':
+            out.append(ch)
+        else:
+            out.append(f"\\{b:03o}")
+    return '"' + "".join(out) + '"'
+
+
+def check_name(name):
+    """An app name becomes a folder, file and Xcode target name: no path separators or control characters."""
+    if not name or name in (".", "..") or "/" in name or ":" in name or any(ord(c) < 0x20 or ord(c) == 0x7f for c in name):
+        raise SystemExit(f"--name {name!r} cannot be used as an app name (no '/', ':' or control characters).")
+    return name
+
+
+def check_bundle_id(bundle_id):
+    if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", bundle_id):
+        raise SystemExit(f"--bundle-id {bundle_id!r} is not a valid bundle identifier "
+                         "(letters, digits and '-', in dot-separated parts, e.g. local.daisy.MyGame).")
+    return bundle_id
+
+
+def build_jobs(n):
+    """Parallel lifts and compiles: one per core, capped at one per 2 GB of memory (big programs need that much each)."""
+    env = int(os.environ.get("DAISY_JOBS") or 0)
+    if env > 0:
+        return env
+    try:
+        mem = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (ValueError, OSError):
+        mem = 8 << 30
+    return max(1, min(n, os.cpu_count() or 4, mem // (2 << 30)))
+
+
+def file_stem(name):
+    """name reduced to letters, digits, '-' and '_', for generated file names used unquoted in build settings."""
+    return re.sub(r"[^A-Za-z0-9_-]", "", name) or "App"
+
+
+def warn(msg):
+    print(f"warning: {msg}", file=sys.stderr, flush=True)
 
 RUNTIME_SKIP = {
     "main.c", "plughost.c", "steam32.c", "user32.m", "gl32.m",
@@ -47,6 +97,7 @@ IOS_FRAMEWORKS = [
     "CoreText", "ImageIO", "AVFoundation", "AudioToolbox", "Security",
 ]
 IOS64_EXTRA_FRAMEWORKS = ["GameController"]
+DEFAULT_BASE64 = "0x10000000000"
 
 
 def xcode_env(sdk_name="iphoneos"):
@@ -80,24 +131,24 @@ def find_exe(gamedir, name):
       shallowest match.
     """
     norm = name.replace("\\", "/").lstrip("/")
-    direct = os.path.join(gamedir, norm)
-    if os.path.isfile(direct):
-        return direct
-    if "/" in norm:
-        cur = gamedir
-        for part in norm.split("/"):
-            if not part or part == ".":
-                continue
-            try:
-                entries = os.listdir(cur)
-            except OSError:
-                raise SystemExit(f"{name} not in {gamedir}")
-            match = next((e for e in entries if e.lower() == part.lower()), None)
-            if not match:
-                raise SystemExit(f"{name} not in {gamedir}")
-            cur = os.path.join(cur, match)
-        if os.path.isfile(cur):
-            return cur
+    # Resolve each component to its spelling on disk (exact first, else case-insensitive): the Mac's disk ignores
+    # case but iOS's does not, so the name the app is built with must be the file's real one.
+    parts = [p for p in norm.split("/") if p and p != "."]
+    cur = gamedir
+    for part in parts:
+        try:
+            entries = os.listdir(cur)
+        except OSError:
+            cur = None
+            break
+        match = part if part in entries else next((e for e in entries if e.lower() == part.lower()), None)
+        if not match:
+            cur = None
+            break
+        cur = os.path.join(cur, match)
+    if cur and os.path.isfile(cur):
+        return cur
+    if len(parts) > 1:
         raise SystemExit(f"{name} not in {gamedir}")
     target = norm.lower()
     best = None
@@ -117,7 +168,19 @@ def find_exe(gamedir, name):
     raise SystemExit(f"{name} not in {gamedir}")
 
 
-def lift_and_compile_ios(job):
+def _ios_env(dev_dir):
+    env = dict(os.environ)
+    if dev_dir:
+        env["DEVELOPER_DIR"] = dev_dir
+    return env
+
+
+def _ios_cc(sdk, min_ios):
+    return ["xcrun", "--sdk", "iphoneos", "clang", "-target", f"arm64-apple-ios{min_ios}", "-isysroot", sdk]
+
+
+def _lift32(job):
+    """Lift one 32-bit module to C shards. Returns (job, shards to compile or None if up to date, message)."""
     path, pfx, base, out, sdk, min_ios, dev_dir = job
     o, d = out + ".ios.o", out + ".a64"
     lf = os.path.join(HERE, "pe2mac", "lift_a64.py")
@@ -129,41 +192,70 @@ def lift_and_compile_ios(job):
     )
     stamp = d + ".ios.base"
     if os.path.exists(o) and os.path.exists(stamp) and open(stamp).read() == f"{hex(base)}:{min_ios}" and os.path.getmtime(o) > newest:
-        return f"{os.path.basename(path)}: up to date (ios-arm64)"
-    if os.path.exists(o):
-        os.remove(o)
+        return job, None, f"{os.path.basename(path)}: up to date (ios-arm64)"
+    for stale in (o, stamp):
+        if os.path.exists(stale):
+            os.remove(stale)
     r = subprocess.run(
         [sys.executable, "-I", "-B", lf, path, pfx, d, "--base", hex(base)],
         capture_output=True, text=True,
     )
     if r.returncode:
-        return f"LIFT FAILED {path}\n{r.stderr[-3000:]}"
-
-    env = dict(os.environ)
-    if dev_dir:
-        env["DEVELOPER_DIR"] = dev_dir
-    cc = ["xcrun", "--sdk", "iphoneos", "clang", "-target", f"arm64-apple-ios{min_ios}", "-isysroot", sdk]
+        return job, None, f"LIFT FAILED {path}\n{r.stderr[-3000:]}"
     cs = sorted(os.path.join(d, f) for f in os.listdir(d) if f.startswith(pfx + "_") and f.endswith(".c"))
-    objs = []
-    for c in cs:
-        obj = c[:-2] + ".ios.o"
-        k = subprocess.run(
-            cc + [
-                "-O2", "-w", "-fno-strict-aliasing",
-                "-I", os.path.join(HERE, "runtime", "arm64"),
-                "-I", os.path.join(HERE, "runtime"),
-                "-I", d, "-c", c, "-o", obj,
-            ],
-            capture_output=True, text=True, env=env,
-        )
+    return job, cs, r.stdout.strip()
+
+
+def _compile_shard32(job):
+    c, sdk, min_ios, dev_dir = job
+    d = os.path.dirname(c)
+    obj = c[:-2] + ".ios.o"
+    k = subprocess.run(
+        _ios_cc(sdk, min_ios) + [
+            "-O2", "-w", "-fno-strict-aliasing",
+            "-I", os.path.join(HERE, "runtime", "arm64"),
+            "-I", os.path.join(HERE, "runtime"),
+            "-I", d, "-c", c, "-o", obj,
+        ],
+        capture_output=True, text=True, env=_ios_env(dev_dir),
+    )
+    return c, obj, k.returncode, k.stderr[:3000]
+
+
+def lift_and_compile_all_32(jobs):
+    """Lift every 32-bit module, then compile all their C shards in one pool (a big .exe has hundreds of shards, so
+    compiling per module left all but one core idle), then combine each module's shards into <out>.ios.o."""
+    workers = build_jobs(len(jobs))
+    to_compile = {}
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for job, shards, msg in ex.map(_lift32, jobs):
+            print(msg, flush=True)
+            if shards is not None:
+                to_compile[job] = shards
+    shard_jobs = [(c, job[4], job[5], job[6]) for job, cs in to_compile.items() for c in cs]
+    failed = set()
+    if shard_jobs:
+        print(f"Compiling {len(shard_jobs)} lifted C files on {build_jobs(len(shard_jobs))} workers…", flush=True)
+        owner = {c: job for job, cs in to_compile.items() for c in cs}
+        with ProcessPoolExecutor(max_workers=build_jobs(len(shard_jobs))) as ex:
+            for c, obj, rc, err in ex.map(_compile_shard32, shard_jobs):
+                if rc:
+                    job = owner[c]
+                    if job not in failed:
+                        print(f"COMPILE FAILED {c}\n{err}", flush=True)
+                    failed.add(job)
+    for job, cs in to_compile.items():
+        if job in failed:
+            continue
+        path, pfx, base, out, sdk, min_ios, dev_dir = job
+        objs = [c[:-2] + ".ios.o" for c in cs]
+        k = subprocess.run(_ios_cc(sdk, min_ios) + ["-r", "-nostdlib", "-o", out + ".ios.o"] + objs,
+                           capture_output=True, text=True, env=_ios_env(dev_dir))
         if k.returncode:
-            return f"COMPILE FAILED {c}\n{k.stderr[:3000]}"
-        objs.append(obj)
-    k = subprocess.run(cc + ["-r", "-nostdlib", "-o", o] + objs, capture_output=True, text=True, env=env)
-    if k.returncode:
-        return f"COMBINE FAILED {path}\n{k.stderr[:3000]}"
-    open(stamp, "w").write(f"{hex(base)}:{min_ios}")
-    return r.stdout.strip()
+            print(f"COMBINE FAILED {path}\n{k.stderr[:3000]}", flush=True)
+            continue
+        with open(out + ".a64.ios.base", "w") as f:
+            f.write(f"{hex(base)}:{min_ios}")
 
 
 def detect_steam_appid(gamedir):
@@ -203,17 +295,17 @@ def write_manifest(outdir, app_name, bundle_id, exe_name, regs, jobs, steam_appi
             f.write(f"extern const pe2_moddesc {p}_mod;\n")
         f.write("const pe2_modreg pe2_modules[] = {\n")
         for n, p, sz, rel in regs:
-            f.write(f'    {{"{n}", &{p}_mod, {sz:#x}, "{rel}"}},\n')
+            f.write(f'    {{{c_str(n)}, &{p}_mod, {sz:#x}, {c_str(rel)}}},\n')
         f.write("    {0, 0, 0, 0}\n};\n")
-        f.write(f'const char *pe2_program_exe = "{exe_name}";\n')
+        f.write(f'const char *pe2_program_exe = {c_str(exe_name)};\n')
         f.write("const pe2_apiarg pe2_api_args[] = {\n")
         for b, n, k in sorted(rows):
-            f.write(f'    {{"{b}", "{n}", {k}}},\n')
+            f.write(f'    {{{c_str(b)}, {c_str(n)}, {k}}},\n')
         f.write(f"    {{0, 0, 0}}\n}};\nconst uint32_t pe2_napi_args = {len(rows)};\n")
-        f.write(f'const char *pe2_ios_app_name = "{app_name}";\n')
+        f.write(f'const char *pe2_ios_app_name = {c_str(app_name)};\n')
         f.write(f"const uint32_t pe2_ios_steam_appid = {steam_appid}u;\n")
-        f.write(f'const char *pe2_ios_movies_dir = "{movies_dir_name}";\n')
-        f.write(f'const char *pe2_ios_bundle_id = "{bundle_id}";\n')
+        f.write(f'const char *pe2_ios_movies_dir = {c_str(movies_dir_name)};\n')
+        f.write(f'const char *pe2_ios_bundle_id = {c_str(bundle_id)};\n')
     return manifest_path
 
 
@@ -348,7 +440,9 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         lines = []
         for k, v in d.items():
             if isinstance(v, list):
-                items = ", ".join(_pbx_str(x) for x in v)
+                # Xcode splits each list entry on whitespace; quote entries that contain any (a repo under
+                # "Application Support" or "My Projects" otherwise breaks every header and library path).
+                items = ", ".join(_pbx_str(f'"{x}"' if re.search(r"\s", x) and not x.startswith('"') else x) for x in v)
                 lines.append(f"\t\t\t\t{_pbx_str(k)} = ({items});")
             else:
                 lines.append(f"\t\t\t\t{_pbx_str(k)} = {_pbx_str(str(v))};")
@@ -616,8 +710,34 @@ def _gen_thunk64(job):
     return src, out, r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
+def _lift64(job):
+    """Lift one 64-bit module; write its image and the assembly that embeds it. Runs in a worker process."""
+    from pe2mac import lift_a64
+    path, pfx, b, src_dir = job
+    a64_dir = os.path.join(src_dir, f"{pfx}_a64")
+    os.makedirs(a64_dir, exist_ok=True)
+    pe_obj, _, lf, _ = lift_a64.lift(path, pfx + "a", a64_dir, b)
+    bad = sum(len(v) for v in lf.unimpl.values())
+    msg = (f"{os.path.basename(path)}: base {pe_obj.base:#x}, lifted {lf.stats['instructions']} insns "
+           f"in {lf.stats['blocks']} blocks" + (f", {bad} unlifted" if bad else ""))
+    with open(os.path.join(src_dir, f"{pfx}.img"), "wb") as imf:
+        imf.write(bytes(pe_obj.img[:pe_obj.size]))
+    nm = os.path.basename(path).lower().encode("utf-8", "surrogateescape") + b"\0"
+    asm_path = os.path.join(src_dir, f"{pfx}.s")
+    with open(asm_path, "w") as sf:
+        sf.write(
+            f'.section __DATA,__a64img\n.p2align 14\n.globl _{pfx}_img\n_{pfx}_img:\n.incbin "{pfx}.img"\n'
+            f'.section __DATA,__data\n.p2align 3\n_{pfx}_slot:\n.quad 0\n'
+            f'.section __DATA,__const\n.p2align 3\n.globl _{pfx}_mod\n_{pfx}_mod:\n'
+            f'.quad {pe_obj.base:#x}, {pe_obj.size:#x}, {pe_obj.entry:#x}\n.quad _{pfx}_slot\n'
+        )
+        sf.write(".byte " + ", ".join(str(c) for c in nm) + "\n")
+    cs = sorted(os.path.join(a64_dir, x) for x in os.listdir(a64_dir) if x.endswith(".c"))
+    return pfx, msg, cs, asm_path
+
+
 def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_path):
-    from pe2mac import pe64, lift_a64
+    from pe2mac import pe64
     from anticheat import AC
 
     print("Detected 64-bit Windows executable (PE32+ / w64).")
@@ -634,6 +754,9 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
             files[f.lower()] = fp
     files[exe_base] = exe_path
 
+    if "steam_api64.dll" in files:
+        warn("this program ships steam_api64.dll; Steam is not supported for 64-bit programs yet, so a program that "
+             "requires Steam will not get past its Steam check.")
     skip = {"steamclient64.dll", "steamclient.dll"}
     skip |= {f for f in files if AC.search(f)}
     order, seen, cef_out = [], set(), []
@@ -687,43 +810,29 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     lifted_cs = []
     asm_files = []
 
+    lift_jobs = []
     for i, f in enumerate(order):
-        pfx = f"m{i}"
         path = files[f]
         p = pe64.PE64(path)
         b = None
         if f != exe_base or p.base < 0x100000000:
             b = base
             base += (p.size + 0x2ffffff) & ~0xffffff
-        a64_dir = os.path.join(src_dir, f"{pfx}_a64")
-        os.makedirs(a64_dir, exist_ok=True)
-        pe_obj, _, lf, _ = lift_a64.lift(path, pfx + "a", a64_dir, b)
-        bad = sum(len(v) for v in lf.unimpl.values())
-        print(
-            f"{os.path.basename(path)}: base {pe_obj.base:#x}, lifted {lf.stats['instructions']} insns "
-            f"in {lf.stats['blocks']} blocks" + (f", {bad} unlifted" if bad else ""),
-            flush=True,
-        )
-        with open(os.path.join(src_dir, f"{pfx}.img"), "wb") as imf:
-            imf.write(bytes(pe_obj.img[:pe_obj.size]))
-        nm = os.path.basename(path).lower().encode("utf-8", "surrogateescape") + b"\0"
-        asm_path = os.path.join(src_dir, f"{pfx}.s")
-        with open(asm_path, "w") as sf:
-            sf.write(
-                f'.section __DATA,__a64img\n.p2align 14\n.globl _{pfx}_img\n_{pfx}_img:\n.incbin "{pfx}.img"\n'
-                f'.section __DATA,__data\n.p2align 3\n_{pfx}_slot:\n.quad 0\n'
-                f'.section __DATA,__const\n.p2align 3\n.globl _{pfx}_mod\n_{pfx}_mod:\n'
-                f'.quad {pe_obj.base:#x}, {pe_obj.size:#x}, {pe_obj.entry:#x}\n.quad _{pfx}_slot\n'
-            )
-            sf.write(".byte " + ", ".join(str(c) for c in nm) + "\n")
-        asm_files.append(asm_path)
-        lifted_cs += sorted(os.path.join(a64_dir, x) for x in os.listdir(a64_dir) if x.endswith(".c"))
-        regs.append(pfx)
+        lift_jobs.append((path, f"m{i}", b, src_dir))
+
+    # Modules lift independently: in parallel, capped by memory (a big DLL's lift takes gigabytes).
+    workers = build_jobs(len(lift_jobs))
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for pfx, msg, cs, asm_path in ex.map(_lift64, lift_jobs):
+            print(msg, flush=True)
+            lifted_cs += cs
+            asm_files.append(asm_path)
+            regs.append(pfx)
 
     mods_c = os.path.join(src_dir, "mods.c")
     with open(mods_c, "w") as f:
         f.write('#include "w64/w64.h"\n')
-        f.write("const char *const app_standins[] = {" + "".join(f'"{x}", ' for x in cef_out if x.lower() not in CEF) + "0};\n")
+        f.write("const char *const app_standins[] = {" + "".join(f'{c_str(x)}, ' for x in cef_out if x.lower() not in CEF) + "0};\n")
         for r in regs:
             f.write(f"extern const w64_mod {r}_mod;\n")
         f.write("const w64_mod *const app_mods[] = {" + ", ".join(f"&{r}_mod" for r in regs) + ", 0};\n")
@@ -744,9 +853,9 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     sub_rel = "" if sub_rel == "." else sub_rel.replace(os.sep, "/")
     cfg_c = os.path.join(src_dir, "ios_app64_config.c")
     with open(cfg_c, "w") as f:
-        f.write(f'const char *daisy64_ios_app_name = "{app_name}";\n')
-        f.write(f'const char *daisy64_ios_sub = "{sub_rel}";\n')
-        f.write(f'const char *daisy64_ios_args = "{args.args}";\n')
+        f.write(f'const char *daisy64_ios_app_name = {c_str(app_name)};\n')
+        f.write(f'const char *daisy64_ios_sub = {c_str(sub_rel)};\n')
+        f.write(f'const char *daisy64_ios_args = {c_str(args.args)};\n')
         f.write(f"int w64_offline = {1 if args.offline else 0};\n")
 
     # Generate iOS Arm64 thunks for all w64 runtime files (except a64glue.c, seh.s, steam64.m).
@@ -793,7 +902,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         compile_jobs.append((mods_c, mods_o, sdk_name, s_path, triple, dev_dir, ["-O1"] + c_inc))
         extra_objs.append(mods_o)
 
-        cworkers = max(1, min(len(compile_jobs), os.cpu_count() or 4))
+        cworkers = build_jobs(len(compile_jobs))
         with ProcessPoolExecutor(max_workers=cworkers) as ex:
             for src, rc, se in ex.map(_compile_obj64, compile_jobs):
                 if rc:
@@ -806,7 +915,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
              "-r", "-nostdlib", "-o", lifted_combined] + lifted_objs,
             check=True, env=s_env,
         )
-        lib_name = f"lib{app_name}Guest64-{sdk_name}.a" if len(sdk_modes) > 1 else f"lib{app_name}Guest64.a"
+        lib_name = f"lib{file_stem(app_name)}Guest64-{sdk_name}.a" if len(sdk_modes) > 1 else f"lib{file_stem(app_name)}Guest64.a"
         guest_lib = os.path.join(outdir, lib_name)
         if os.path.exists(guest_lib):
             os.remove(guest_lib)
@@ -832,6 +941,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         (cfg_c, ""),
         (os.path.join(w64_dir, "a64glue.c"), "-O2 -w"),
         (os.path.join(ios_dir, "AppHost64.m"), ""),
+        (os.path.join(ios_dir, "seed_data.m"), ""),
     ]
     for p in thk_outputs:
         flags = "-fno-objc-arc -w" if p.endswith(".m") else "-w"
@@ -878,7 +988,7 @@ def main():
     p.add_argument("--device-family", choices=["ipad", "universal"], default="ipad")
     p.add_argument("--sdk", choices=["iphoneos", "iphonesimulator", "both"], default="iphoneos",
                    help="Target SDK for 64-bit builds (default: iphoneos; use 'both' or 'iphonesimulator' for iPad Simulator)")
-    p.add_argument("--base64", default="0x10000000000", help="Base virtual address for relocated 64-bit modules (default: 0x10000000000)")
+    p.add_argument("--base64", default=DEFAULT_BASE64, help="Base virtual address for relocated 64-bit modules (default: 0x10000000000)")
     p.add_argument("--args", default="", help="Optional comma-separated command-line arguments for 64-bit programs")
     p.add_argument("--offline", action="store_true", help="Disable outbound network access for 64-bit programs")
     args = p.parse_args()
@@ -886,8 +996,9 @@ def main():
     gamedir = os.path.abspath(args.gamedir)
     outdir = os.path.abspath(args.outdir)
     os.makedirs(outdir, exist_ok=True)
-    app_name = args.name or re.sub(r"[^A-Za-z0-9]", "", os.path.splitext(os.path.basename(args.exe))[0]) or "DaisyGame"
-    bundle_id = args.bundle_id or f"local.daisy.{app_name}"
+    app_name = check_name(args.name) if args.name is not None else (
+        re.sub(r"[^A-Za-z0-9]", "", os.path.splitext(os.path.basename(args.exe))[0]) or "DaisyGame")
+    bundle_id = check_bundle_id(args.bundle_id or f"local.daisy.{file_stem(app_name).replace('_', '-')}")
 
     env, sdk = xcode_env("iphoneos")
     dev_dir = env.get("DEVELOPER_DIR", "")
@@ -895,8 +1006,24 @@ def main():
 
     exe_path = find_exe(gamedir, args.exe)
     if is_pe64(exe_path):
+        ignored = [flag for flag, used in (
+            ("--provision-steam", args.provision_steam), ("--prepare-wifi", args.prepare_wifi),
+            ("--steam-appid", bool(args.steam_appid)), ("--movies-dir", bool(args.movies_dir)),
+        ) if used]
+        if ignored:
+            warn(f"{', '.join(ignored)} {'is' if len(ignored) == 1 else 'are'} not supported for 64-bit programs "
+                 "yet and will be ignored.")
         build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_path)
         return
+
+    if args.sdk != "iphoneos":
+        raise SystemExit(f"--sdk {args.sdk}: {os.path.basename(exe_path)} is a 32-bit program, and 32-bit programs "
+                         "are built for physical devices only.")
+    ignored = [flag for flag, used in (
+        ("--base64", args.base64 != DEFAULT_BASE64), ("--args", bool(args.args)), ("--offline", args.offline),
+    ) if used]
+    if ignored:
+        warn(f"{', '.join(ignored)} only apply to 64-bit programs and will be ignored.")
 
     exe_basename = os.path.basename(exe_path)
     dlls = list(args.dlls)
@@ -931,10 +1058,7 @@ def main():
     if base > 0x1f000000:
         raise SystemExit("Modules exceed 32-bit guest address limit (0x1f000000).")
 
-    workers = max(1, min(len(jobs), os.cpu_count() or 4))
-    with ProcessPoolExecutor(max_workers=workers) as ex:
-        for j, res in zip(jobs, ex.map(lift_and_compile_ios, jobs)):
-            print(res, flush=True)
+    lift_and_compile_all_32(jobs)
 
     bad = [j for j in jobs if not os.path.exists(j[3] + ".ios.o")]
     if any(j[1] not in optional for j in bad):
@@ -943,7 +1067,7 @@ def main():
     bad_pfx = {j[1] for j in bad}
     regs = [r for r in regs if r[1] not in bad_pfx]
 
-    guest_lib = os.path.join(outdir, f"lib{app_name}Guest.a")
+    guest_lib = os.path.join(outdir, f"lib{file_stem(app_name)}Guest.a")
     if os.path.exists(guest_lib):
         os.remove(guest_lib)
     subprocess.run(["xcrun", "--sdk", "iphoneos", "libtool", "-static", "-o", guest_lib] + [j[3] + ".ios.o" for j in jobs],
@@ -954,6 +1078,12 @@ def main():
     helper_dir = os.path.join(outdir, "helper")
     if steam_appid:
         print(f"Steam AppID: {steam_appid}")
+        have = [n for n in ("SteamProfile.plist", "WiFiPairing.plist") if os.path.isfile(os.path.join(helper_dir, n))]
+        if not (args.provision_steam or args.prepare_wifi or have):
+            warn(f"this is a Steam game (AppID {steam_appid}) and the build has no Steam profile: Steam calls will "
+                 "fail, and a game that requires Steam will stop at launch with a message saying so. Add "
+                 "--provision-steam (Steam signed in on this Mac) or --prepare-wifi, or --steam-appid 0 if the game "
+                 "runs without Steam.")
         if args.provision_steam:
             subprocess.run([sys.executable, "-u", os.path.join(HERE, "tools", "steam_ios_helper.py"),
                             "--app-id", str(steam_appid), "--out-dir", helper_dir, "--provision"], check=True)
@@ -1012,4 +1142,5 @@ def main():
 
 
 if __name__ == "__main__":
+    ensure_capstone()
     main()

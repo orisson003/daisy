@@ -8,7 +8,9 @@
  *  2. Live TLS-pinned Wi-Fi pairing (`tools/steam_ios_helper.py --wifi`): verifies live sign-in
  *     and ownership over LAN HTTPS with certificate pinning + Bearer token, then saves the offline
  *     profile into Keychain.
- *  3. Paired-device `devicectl` mailbox fallback.
+ *
+ * With neither (no SteamProfile.plist and no WiFiPairing.plist in the app, or the Mac helper unreachable),
+ * every Steam call fails at once and pe2_ios_steam_problem() says why, so the host can show it on screen.
  */
 #import "daisy_ios.h"
 #import <Security/Security.h>
@@ -129,11 +131,19 @@
 static uint32_t g_generation, g_warning_hook;
 static uint32_t g_client_obj, g_user_obj, g_apps_obj, g_input_obj, g_utils_obj, g_generic_obj;
 static int32_t  g_user_handle, g_pipe_handle;
-static NSURL   *g_mailbox_dir;
 static NSString *g_session_id;
 static DaisySteamWiFi *g_wifi;
 static BOOL g_wifi_connected, g_live_signin, g_saved_offline;
 static NSDictionary *g_offline_profile;
+static NSString *g_steam_problem;
+
+NSString *pe2_ios_steam_problem(void) { return g_steam_problem; }
+
+static void steamUnavailable(NSString *why) {
+    if (g_steam_problem) return;
+    g_steam_problem = why;
+    pe2_ios_report_status(why);
+}
 
 static uint32_t currentAppID(void) { return pe2_ios_steam_appid; }
 
@@ -216,8 +226,6 @@ static NSDictionary *offlineReply(NSString *op) {
 }
 
 void pe2_ios_steam_begin(void) {
-    NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    g_mailbox_dir = [docs URLByAppendingPathComponent:@"DaisySteam" isDirectory:YES];
     g_warning_hook = g_client_obj = g_user_obj = g_apps_obj = g_input_obj = g_utils_obj = g_generic_obj = 0;
     g_user_handle = g_pipe_handle = 0;
     g_generation = 0;
@@ -226,6 +234,7 @@ void pe2_ios_steam_begin(void) {
     g_wifi = nil;
     g_wifi_connected = g_live_signin = g_saved_offline = NO;
     g_offline_profile = nil;
+    g_steam_problem = nil;
 
     if (!currentAppID()) return;
 
@@ -244,17 +253,9 @@ void pe2_ios_steam_begin(void) {
     }
 
     g_wifi = [DaisySteamWiFi fromBundle];
-    /* Clean up stale devicectl mailbox replies older than 1 hour. */
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSArray *entries = [fm contentsOfDirectoryAtURL:g_mailbox_dir
-                         includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:0 error:nil];
-    for (NSURL *e in entries) {
-        if (![e.lastPathComponent hasPrefix:@"reply-"] || ![e.pathExtension isEqualToString:@"json"]) continue;
-        NSDate *mod = nil;
-        if ([e getResourceValue:&mod forKey:NSURLContentModificationDateKey error:nil] &&
-            mod && mod.timeIntervalSinceNow < -3600) {
-            [fm removeItemAtURL:e error:nil];
-        }
+    if (!g_wifi) {
+        steamUnavailable(@"This build has no Steam profile, so Steam calls will fail.\n"
+                         @"Rebuild with --provision-steam (Steam signed in on your Mac) or --prepare-wifi.");
     }
 }
 
@@ -266,17 +267,6 @@ static NSDictionary *makeRequest(NSString *op) {
         @"app_id": @(currentAppID()),
         @"expires": @([NSDate dateWithTimeIntervalSinceNow:180].timeIntervalSince1970),
     };
-}
-
-static NSString *writeMailboxRequest(NSString *op) {
-    NSError *err = nil;
-    if (![NSFileManager.defaultManager createDirectoryAtURL:g_mailbox_dir
-                                withIntermediateDirectories:YES attributes:nil error:&err]) return nil;
-    NSDictionary *doc = makeRequest(op);
-    NSData *body = [NSJSONSerialization dataWithJSONObject:doc options:0 error:nil];
-    if (![body writeToURL:[g_mailbox_dir URLByAppendingPathComponent:@"request.json"]
-                  options:NSDataWritingAtomic error:nil]) return nil;
-    return doc[@"request"];
 }
 
 static void deliverWarnings(NSArray *warnings) {
@@ -295,51 +285,34 @@ static void deliverWarnings(NSArray *warnings) {
     }
 }
 
+/* One round trip to the Mac helper, or the offline profile's answer. nil means Steam is unavailable:
+   the caller reports failure to the program at once rather than waiting. */
 static NSDictionary *steamExchange(NSString *op) {
     if (g_offline_profile) return offlineReply(op);
-    if (g_wifi) {
-        if (!g_wifi_connected) pe2_ios_report_status(@"Connecting to Mac Steam helper over Wi-Fi…");
-        NSDictionary *req = makeRequest(op);
-        NSDictionary *doc = [g_wifi exchange:req] ?: [g_wifi exchange:req];
-        if (doc) {
-            if (!g_wifi_connected) pe2_ios_report_status(@"Connected to Mac Steam helper over Wi-Fi.");
-            g_wifi_connected = YES;
-            if ([doc[@"error"] isKindOfClass:NSString.class]) { pe2_ios_report_status(doc[@"error"]); return nil; }
-            deliverWarnings(doc[@"warnings"]);
-            return doc;
-        }
-        if (g_wifi_connected) { pe2_ios_report_status(@"Lost Wi-Fi connection to Mac Steam helper."); return nil; }
-        [g_wifi close];
-        g_wifi = nil;
-        pe2_ios_report_status(@"Wi-Fi helper unreachable; falling back to paired-device helper.");
+    if (!g_wifi) return nil;
+    if (!g_wifi_connected) pe2_ios_report_status(@"Connecting to Mac Steam helper over Wi-Fi…");
+    NSDictionary *req = makeRequest(op);
+    NSDictionary *doc = [g_wifi exchange:req] ?: [g_wifi exchange:req];
+    if (doc) {
+        if (!g_wifi_connected) pe2_ios_report_status(@"Connected to Mac Steam helper over Wi-Fi.");
+        g_wifi_connected = YES;
+        if ([doc[@"error"] isKindOfClass:NSString.class]) { pe2_ios_report_status(doc[@"error"]); return nil; }
+        deliverWarnings(doc[@"warnings"]);
+        return doc;
     }
-    pe2_ios_report_status([NSString stringWithFormat:@"Waiting for Mac Steam helper (%@)…", op]);
-    NSString *reqID = writeMailboxRequest(op);
-    if (!reqID) return nil;
-    NSURL *replyURL = [g_mailbox_dir URLByAppendingPathComponent:[NSString stringWithFormat:@"reply-%@.json", reqID]];
-    double deadline = NSProcessInfo.processInfo.systemUptime + 180.0;
-    while (NSProcessInfo.processInfo.systemUptime < deadline) {
-        @autoreleasepool {
-            NSData *bytes = [NSData dataWithContentsOfURL:replyURL];
-            if (bytes && bytes.length <= 8192) {
-                NSDictionary *doc = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
-                if ([doc isKindOfClass:NSDictionary.class] && [doc[@"session"] isEqual:g_session_id] &&
-                    [doc[@"request"] isEqual:reqID] && [doc[@"op"] isEqual:op]) {
-                    if ([doc[@"error"] isKindOfClass:NSString.class]) { pe2_ios_report_status(doc[@"error"]); return nil; }
-                    deliverWarnings(doc[@"warnings"]);
-                    return doc;
-                }
-            }
-        }
-        [NSThread sleepForTimeInterval:0.2];
-    }
-    pe2_ios_report_status(@"Timed out waiting for Mac Steam helper.");
+    BOOL wasConnected = g_wifi_connected;
+    [g_wifi close];
+    g_wifi = nil;
+    g_wifi_connected = NO;
+    steamUnavailable(wasConnected
+        ? @"Lost the Wi-Fi connection to the Mac Steam helper."
+        : @"Could not reach the Mac Steam helper over Wi-Fi.\n"
+          @"Run tools/steam_ios_helper.py --wifi on your Mac (same network), then relaunch.");
     return nil;
 }
 
 void pe2_ios_steam_finish(void) {
     if (g_wifi_connected) [g_wifi exchange:makeRequest(@"finished")];
-    else if (!g_offline_profile && g_mailbox_dir && currentAppID()) writeMailboxRequest(@"finished");
     [g_wifi close];
     g_wifi = nil;
     g_wifi_connected = NO;

@@ -7,7 +7,7 @@ This fork extends [DAISY](https://github.com/nullmoth/daisy) with an iOS / iPadO
 1. **AOT Native ARM64 Lifting (No JIT):** Reuses DAISY’s 32-bit x86 → C lifter (`pe2mac/lift_a64.py`) and cross-compiles the lifted shards with Apple’s iOS SDK (`-target arm64-apple-ios18.0`) into a static archive (`lib<Game>Guest.a`).
 2. **iOS 4 GB Guest Window:** Uses public `vm_allocate` + `vm_remap(..., VM_INHERIT_SHARE)` (`runtime/arm64/glue.c`) to map DAISY’s 4 GB-aligned guest address space and shared runtime-image alias without `mach_vm_*`.
 3. **Apple Silicon 16 KiB Page Safety:** Uses page-boundary-safe `pe2_zero_guest_pages()` (`runtime/lowheap.c` & `runtime/k32_core.c`) so 4 KiB guest decommits/frees never clobber adjacent guest allocations inside a 16 KiB host page.
-4. **Case-Insensitive APFS Paths & Sandbox Seeding:** `runtime/support.c` resolves Windows path spellings case-insensitively on iOS’s case-sensitive APFS with a bounded stat-validated directory cache. `ios/AppHost.m` atomically seeds read-only bundled `data/` into writable `Application Support/<AppName>/data/` on first launch.
+4. **Case-Insensitive APFS Paths & Sandbox Seeding:** `runtime/support.c` resolves Windows path spellings case-insensitively on iOS’s case-sensitive APFS with a bounded stat-validated directory cache. `ios/seed_data.m` (used by both `ios/AppHost.m` and `ios/AppHost64.m`) keeps a writable `Application Support/<AppName>/data/` in step with the bundled `data/`: files are APFS clones (no extra space until written), the copy is refreshed whenever the installed app changes, and a file the program has changed or created is never replaced. A `.daisy-seed.plist` beside `data/` records which files are still untouched copies; those are excluded from backup, the program's own files are not.
 5. **UIKit + GDI + DirectDraw + Metal Direct3D 9:**
    - `ios/user32_uikit.m` provides a `CAMetalLayer`-backed UIKit canvas (`pe2_window_layer`, `pe2_hwnd_view`, `pe2_window_size`), touch/hover/two-finger right-click pointer input, hardware keyboard mapping, and DirectInput state (`runtime/input.h`).
    - `ios/gdi_uikit.m` provides 8/16/24/32-bpp `CreateDIBSection`/`BitBlt`/`StretchBlt` software surfaces presented via `CADisplayLink`.
@@ -31,7 +31,9 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
 ```
 
-For a Steam game that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac.
+For a Steam game that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac (or `--prepare-wifi` for live verification over Wi-Fi). Without either, Steam calls fail straight away: the build tool warns, and when the game stops the app shows why. Pass `--steam-appid 0` for a Steam game that runs without Steam.
+
+The build tool's own checks run without Xcode: `python3 -m unittest discover -s tests/ios -v`.
 
 Then open `build/MyGame/MyGame.xcodeproj` in Xcode, pick your Development Team and connected iPad, and click **Run**.
 

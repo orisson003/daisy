@@ -17,7 +17,7 @@ The project grew out of getting classic 32-bit Windows games running on iPadOS 2
 - **Native iOS/iPadOS UIKit, Metal & Audio backends:**
   - **32-bit (`ios/` + `runtime/`):** `CAMetalLayer`-backed UIKit host (`ios/user32_uikit.m`, `ios/AppHost.m`) with touch, trackpad/mouse hover, two-finger right-click, hardware keyboards, DirectInput, GDI (`ios/gdi_uikit.m`), DirectDraw (`runtime/ddraw.m`), Metal Direct3D 9 (`runtime/d3d9_*.m`), Core Audio DirectSound / XAudio2 / WinMM RIFF, and `AVPlayer` MCI cutscenes (`ios/movies_uikit.m`).
   - **64-bit (`w64/` + `ios/AppHost64.m`):** UIKit windowing, touch/hover/scroll/keyboard input, `UIPasteboard` clipboard, and `UIAlertController` dialogs in `w64/user32.m`, Metal **Direct3D 9 / 11 / 12** (`w64/d9glue.m`, `w64/d3d11.m`, `w64/d3d12.h`), CoreGraphics GDI / ImageIO GDI+ / CoreText fonts (`w64/draw.h`, `w64/font.m`), AudioToolbox WASAPI & WinMM (`w64/game.m`, `w64/sys.m`), and `GameController` XInput. *(Desktop OpenGL / WGL is stubbed on iOS.)*
-  - Cached case-insensitive `win2host()` lookup (`runtime/support.c`) for iOS's case-sensitive APFS, plus atomic first-launch seeding of read-only bundle assets into writable `Application Support`.
+  - Cached case-insensitive `win2host()` lookup (`runtime/support.c`) for iOS's case-sensitive APFS, plus a writable copy of the bundled game files in `Application Support` (`ios/seed_data.m`): files are cloned rather than duplicated, refreshed when the app is updated, and any file the game has written (saves, settings) is kept and stays in device backups.
 - **Unified one-command Xcode project generator (`tools/build_ios.py`):** Auto-detects 32-bit (`PE32`) vs. 64-bit (`PE32+`), lifts `.exe`/`.dll` modules via `lift_a64.py`, cross-compiles the static guest archive, optionally provisions Steam (32-bit) or targets iPad Simulator (`--sdk both` / `--sdk iphonesimulator` for 64-bit), and emits a self-contained `.xcodeproj` with a shared scheme in pure Python.
 
 ## Quick Start
@@ -31,7 +31,7 @@ python3 tools/build_ios.py /path/to/game build/MyGame MyGame.exe --auto \
   --bundle-id local.daisy.MyGame
 ```
 
-- For a **32-bit Steam game** that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac.
+- For a **32-bit Steam game** that requires Steam at launch, add `--provision-steam` to verify ownership with Steam running and signed in on your Mac (or `--prepare-wifi` for live verification over Wi-Fi). Without either, Steam calls fail straight away: the build tool warns, and when the game stops the app shows why. Pass `--steam-appid 0` for a Steam game that runs without Steam.
 - For a **64-bit Windows program** that you also want to test in Xcode's **iPad Simulator** without signing, add `--sdk both` (or `--sdk iphonesimulator`). You can pass a relative executable path such as `x64/MyGame.exe` to select a specific build inside subfolders.
 - The example generates an iPad app. Add `--device-family universal` to include iPhone support.
 

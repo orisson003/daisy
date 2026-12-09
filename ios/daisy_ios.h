@@ -17,6 +17,7 @@ void        pe2_ios_remove_windows(void);
 UIView     *pe2_ios_window_container(void);
 CGImageRef  pe2_ios_copy_gdi_frame(uint32_t handle);
 void        pe2_ios_handle_presses(NSSet<UIPress *> *presses, BOOL down);
+NSString   *pe2_ios_steam_problem(void);   /* why Steam is unavailable this run, or nil */
 #endif
 
 #ifdef __cplusplus

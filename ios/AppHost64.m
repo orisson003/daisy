@@ -2,7 +2,7 @@
  *
  * Lifecycle:
  *  1. Starts UIKit on the main thread (UIApplicationMain) with a full-screen container view.
- *  2. Atomically seeds read-only bundled `data/` into writable Application Support/<AppName>/data.
+ *  2. Brings Application Support/<AppName>/data up to date with the bundled `data/` (ios/seed_data.m).
  *  3. Sets W64_ROOT (and optional W64_SUB / W64_ARGS) and launches the 64-bit guest thread (8 MiB stack).
  *  4. Calls w64_init(), w64_prepare(), w64_load() for every bundled DLL, and w64_run() for the main EXE.
  *  5. Forwards hardware keyboard presses and provides the root view/VC for w64/user32.m UIKit windows & alerts.
@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "w64/w64.h"
+#import "seed_data.h"
 
 extern const w64_mod *const app_mods[];
 extern void w64_prepare(const w64_mod *, int, char **);
@@ -48,36 +49,12 @@ static void reportStatus(NSString *msg) {
     });
 }
 
-/* Atomically copy bundled read-only `data/` into writable Application Support/<AppName>/data once. */
+/* Writable program folder: Application Support/<AppName>/data, kept up to date by ios/seed_data.m. */
 static NSURL *prepareWritableDataDir(NSError **error) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *support = [fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
     NSURL *root = [support URLByAppendingPathComponent:appDisplayName() isDirectory:YES];
-    NSURL *data = [root URLByAppendingPathComponent:@"data" isDirectory:YES];
-    NSURL *marker = [root URLByAppendingPathComponent:@".daisy64-seeded"];
-
-    NSURL *bundleData = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"data" isDirectory:YES];
-    BOOL isDir = NO;
-    BOOL hasBundleData = [fm fileExistsAtPath:bundleData.path isDirectory:&isDir] && isDir;
-
-    if ([fm fileExistsAtPath:marker.path] && [fm fileExistsAtPath:data.path]) return data;
-    if (![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:error]) return nil;
-    [root setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-
-    if (!hasBundleData) {
-        if (![fm createDirectoryAtURL:data withIntermediateDirectories:YES attributes:nil error:error]) return nil;
-        return data;
-    }
-
-    NSURL *staging = [root URLByAppendingPathComponent:@"data-installing" isDirectory:YES];
-    [fm removeItemAtURL:staging error:nil];
-    reportStatus(@"Preparing program files (first launch)…");
-    if (![fm copyItemAtURL:bundleData toURL:staging error:error]) return nil;
-    if ([fm fileExistsAtPath:data.path]) [fm removeItemAtURL:data error:nil];
-    if (![fm moveItemAtURL:staging toURL:data error:nil]) return nil;
-    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"1";
-    [ver writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    return data;
+    return daisy_seed_writable_data(root, NO, ^(NSString *m) { reportStatus(m); }, error);
 }
 
 @interface Daisy64RootViewController : UIViewController

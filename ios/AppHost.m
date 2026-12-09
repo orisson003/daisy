@@ -2,7 +2,7 @@
  *
  * Lifecycle:
  *  1. Initializes the 4 GB ARM64 guest window (pe2_arm64_init_window) on startup.
- *  2. Atomically seeds bundled read-only `data/` into writable Application Support/<AppName>/data.
+ *  2. Brings Application Support/<AppName>/data up to date with the bundled `data/` (ios/seed_data.m).
  *  3. Starts optional Steam verification / Keychain offline profile (pe2_ios_steam_begin).
  *  4. Runs the lifted 32-bit Windows executable on a dedicated guest thread while UIKit owns the main thread.
  *  5. Catches ExitProcess / TerminateProcess gracefully via pe2_host_exit so the app displays status & Relaunch.
@@ -10,6 +10,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import "daisy_ios.h"
+#import "seed_data.h"
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdlib.h>
@@ -59,37 +60,13 @@ static NSString *appDisplayName(void) {
     return name.length ? name : @"DAISYGame";
 }
 
-/* Atomically copy bundled read-only `data/` into writable Application Support/<AppName>/data once.
- * Existing user saves are preserved across launches; a `.daisy-seeded` stamp marks a complete copy. */
+/* Writable game folder: Application Support/<AppName>, with data/ kept up to date by ios/seed_data.m. */
 static NSURL *prepareWritableGameRoot(NSError **error) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *bundleData = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"data" isDirectory:YES];
-    BOOL isDir = NO;
-    if (![fm fileExistsAtPath:bundleData.path isDirectory:&isDir] || !isDir) {
-        if (error) {
-            *error = [NSError errorWithDomain:@"DaisyIOS" code:1
-                                     userInfo:@{NSLocalizedDescriptionKey: @"Missing bundled `data` folder."}];
-        }
-        return nil;
-    }
-    NSURL *support = [fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
     NSURL *root = [support URLByAppendingPathComponent:appDisplayName() isDirectory:YES];
-    NSURL *data = [root URLByAppendingPathComponent:@"data" isDirectory:YES];
-    NSURL *marker = [root URLByAppendingPathComponent:@".daisy-seeded"];
-    if ([fm fileExistsAtPath:marker.path] && [fm fileExistsAtPath:data.path]) return root;
-
-    if (![fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:error]) return nil;
-    [root setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-
-    NSURL *staging = [root URLByAppendingPathComponent:@"data-installing" isDirectory:YES];
-    [fm removeItemAtURL:staging error:nil];
-    pe2_ios_report_status(@"Preparing game files (first launch)…");
-    if (![fm copyItemAtURL:bundleData toURL:staging error:error]) return nil;
-    if ([fm fileExistsAtPath:data.path]) [fm removeItemAtURL:data error:nil];
-    if (![fm moveItemAtURL:staging toURL:data error:error]) return nil;
-    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"1";
-    [ver writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    return root;
+    NSURL *data = daisy_seed_writable_data(root, YES, ^(NSString *m) { pe2_ios_report_status(m); }, error);
+    return data ? root : nil;
 }
 
 @interface DaisyRootViewController : UIViewController
@@ -203,6 +180,8 @@ static void *guestThreadMain(void *arg) {
         }
         g_exit_armed = 0;
 
+        NSString *steamProblem = pe2_ios_steam_appid ? pe2_ios_steam_problem() : nil;
+        if (steamProblem) summary = [summary stringByAppendingFormat:@"\n\n%@", steamProblem];
         if (pe2_ios_steam_appid) pe2_ios_steam_finish();
         if (completion) completion(summary);
     }

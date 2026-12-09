@@ -26,7 +26,6 @@ SDK = Path.home() / (
     "Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/"
     "Frameworks/Steam Helper.app/Contents/MacOS/libsteam_api.dylib"
 )
-REMOTE = "Documents/DaisySteam"
 OPS = {
     "restart", "init", "client", "client020", "hook-on", "hook-off",
     "user-handle", "user", "user023", "logged-on", "apps", "apps008",
